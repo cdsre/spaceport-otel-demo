@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -122,6 +123,7 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 			resp.RetryAfterSeconds = s.Timings.Approach.Min.Seconds()
 		}
 		span.SetAttributes(telemetry.Denial(d.Reasons, d.Retryable)...)
+		span.SetAttributes(telemetry.OutcomeMessage.String(domain.Explain(d.Reasons, d.Checks)))
 	}
 	span.SetAttributes(telemetry.Decision.String(resp.Decision),
 		telemetry.BaysFree.Int(len(d.Before.FreeBays)),
@@ -151,10 +153,18 @@ func (s *Server) land(w http.ResponseWriter, r *http.Request) {
 			span.AddLink(trace.Link{SpanContext: b.Grant})
 		}
 	}
-	switch {
-	case err != nil:
+	if err != nil {
+		msg := refusal(err, res, req.BayID, remaining)
+		span.SetAttributes(telemetry.LandingResult.String(err.Error()), telemetry.OutcomeMessage.String(msg))
 		logbook.Warn("bays", "landing refused at bay %s: %v", req.BayID, err)
-	case !t.Replayed:
+		body := api.ErrorResponse{Code: err.Error(), Message: msg}
+		if res != nil {
+			body.RemainingSeconds = &remaining
+		}
+		api.Write(w, statusFor(err), body)
+		return
+	}
+	if !t.Replayed {
 		clamp := s.clamp(res, req.TouchdownMassT)
 		span.SetAttributes(telemetry.ClampDuration.Float64(clamp.Seconds()),
 			telemetry.MeasuredMass.Float64(req.TouchdownMassT),
@@ -163,7 +173,24 @@ func (s *Server) land(w http.ResponseWriter, r *http.Request) {
 		wait(r.Context(), clamp)
 		logbook.Info("bays", "bay %s clamps closed", res.Bay.ID)
 	}
-	finish(w, span, telemetry.LandingResult, "landed", remaining, err)
+	finish(w, span, telemetry.LandingResult, "landed", remaining, nil)
+}
+
+// refusal says in one sentence why a ship may not land.
+func refusal(err error, r *Reservation, bay string, remaining float64) string {
+	switch {
+	case errors.Is(err, ErrExpired):
+		return fmt.Sprintf("Arrived %.1f s after the clearance for bay %s expired", -remaining, r.Bay.ID)
+	case errors.Is(err, ErrBumped):
+		return fmt.Sprintf("Bay %s was given to %s, which declared a mayday", r.Bay.ID, r.BumpedBy.ShipID)
+	case errors.Is(err, ErrWrongBay):
+		return fmt.Sprintf("Tried to land at bay %s but was assigned bay %s", bay, r.Bay.ID)
+	case errors.Is(err, ErrWrongShip):
+		return "This clearance belongs to another ship"
+	case errors.Is(err, ErrUnknown):
+		return "The station has no record of this clearance"
+	}
+	return "This clearance has already been used"
 }
 
 // clamp is how long the bay takes to secure the ship.

@@ -123,6 +123,7 @@ Only the station knows the state of a clearance once it is granted. The authorit
 ## Reading the telemetry
 
 - **One span per operation, with everything on it.** The ship, manifest, station, bay, decision and every check are attributes of the request span, under `spaceport.*`.
+- **Every attempt explains itself.** `spaceport.outcome.message` on the `dock` span says what happened in one sentence, such as "Arrived 11.8 s after the clearance for bay H2 expired". When a ship is turned away, the same sentence is logged on the trace.
 - **Every check is recorded, pass or fail:** `spaceport.check.<name>.passed`, `.required` and `.limit`.
 - **Denied is not broken.** Denials and expiries are outcomes in `spaceport.outcome`. Error status is for faults. The one exception is an HTTP client span that receives a 4xx, which OpenTelemetry conventions mark as an error.
 - **Links join separate traces:** retries to the previous attempt, turnarounds and departures to the docking, expiries to the grant, and maydays to the ship they displaced.

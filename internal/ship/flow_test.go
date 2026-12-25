@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -441,5 +442,41 @@ func TestLateResendIsNotReportedAsAnOutage(t *testing.T) {
 	want(t, s, map[string]any{"error.type": "duplicate_clearance"})
 	if s.Status.Code == codes.Error {
 		t.Error("the station answered, so this is not a fault")
+	}
+}
+
+func TestEveryUnsuccessfulDockExplainsItself(t *testing.T) {
+	message := func(w *world, p Plan) (string, tracetest.SpanStub) {
+		w.spans.Reset()
+		w.pilot.Dock(t.Context(), p)
+		dock := w.find(t, "dock", trace.SpanKindInternal)
+		msg, _ := attr(dock, "spaceport.outcome.message").(string)
+		return msg, dock
+	}
+	w := newWorld(t, 50*time.Millisecond)
+	late := plan()
+	late.Approach = 160 * time.Millisecond
+	msg, dock := message(w, late)
+	if !strings.HasPrefix(msg, "Arrived 0.1 s after the clearance for bay P1 expired") {
+		t.Errorf("late: %q", msg)
+	}
+	if left, _ := attr(dock, "spaceport.clearance.remaining_s").(float64); left >= 0 {
+		t.Errorf("a late dock should show how late: %v", left)
+	}
+	wrong := plan()
+	wrong.BayID = "P9"
+	if msg, _ := message(w, wrong); msg != "Tried to land at bay P9 but was assigned bay P1" {
+		t.Errorf("wrong bay: %q", msg)
+	}
+	w = newWorld(t, time.Minute)
+	w.pilot.Ship.LengthM = 90
+	big := plan()
+	big.Manifest.Passengers = 11
+	if msg, _ := message(w, big); msg != "Denied clearance: the ship is 90 m long and the longest bay takes 50 m; there are 11 passengers and room for 10" {
+		t.Errorf("denied: %q", msg)
+	}
+	w.pilot.Ship.Alliance = "meridian"
+	if msg, _ := message(w, plan()); msg != "Denied clearance: this station only accepts helion ships and this ship is meridian" {
+		t.Errorf("alliance: %q", msg)
 	}
 }

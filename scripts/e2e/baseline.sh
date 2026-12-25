@@ -34,6 +34,8 @@ check "wrong-bay: refused, with both bays recorded" \
   "[.[] | select(.a[\"spaceport.landing.result\"] == \"wrong_bay\" and .service == \"station\")][0].a | .[\"spaceport.bay.id\"] == \"P1\" and .[\"spaceport.bay.requested_id\"] == \"P9\""
 check "station-down: marked as an error" \
   "$(dock test-wren failed)[0] | .status == 2 and .a[\"error.type\"] == \"station_unreachable\""
+check "every dock explains its outcome" \
+  'all(.[] | select(.name == "dock"); (.a["spaceport.outcome.message"] // "") != "")'
 check "denied and expired docks are not errors" \
   '[.[] | select(.name == "dock" and .status == 2 and (.a["spaceport.outcome"] | IN("denied", "expired")))] == []'
 check "departures and turnarounds link to a dock" \

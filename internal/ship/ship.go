@@ -5,6 +5,7 @@ import (
 	"context"
 	crand "crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -114,9 +115,13 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 
 	res := Result{Span: span.SpanContext()}
 	resends := 0
-	finish := func(outcome string) Result {
+	finish := func(outcome, message string) Result {
 		res.Outcome = outcome
-		span.SetAttributes(telemetry.Outcome.String(outcome), telemetry.Resends.Int(resends),
+		if outcome != OutcomeLanded && outcome != OutcomeFailed {
+			// Logged inside the span so the reason appears on the trace's timeline.
+			slog.WarnContext(ctx, message, "spaceport.outcome", outcome)
+		}
+		span.SetAttributes(telemetry.Outcome.String(outcome), telemetry.OutcomeMessage.String(message), telemetry.Resends.Int(resends),
 			telemetry.DockDuration.Float64(time.Since(started).Seconds()))
 		p.Link.Update(func(s *control.Status) { s.LastOutcome, s.ExpiresAt = outcome, nil })
 		return res
@@ -125,7 +130,7 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 		span.SetAttributes(attribute.String("error.type", kind))
 		span.SetStatus(codes.Error, err.Error())
 		slog.ErrorContext(ctx, "docking failed", "error", err)
-		return finish(OutcomeFailed)
+		return finish(OutcomeFailed, err.Error())
 	}
 
 	clr := &res.Clearance
@@ -141,7 +146,7 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 		logbook.Info("comms", "clearance denied by %s", plan.StationID)
 		span.SetAttributes(telemetry.Denial(clr.DenialReasons, clr.Retryable)...)
 		res.Retryable, res.RetryAfter = clr.Retryable, time.Duration(clr.RetryAfterSeconds*float64(time.Second))
-		return finish(OutcomeDenied)
+		return finish(OutcomeDenied, domain.Explain(clr.DenialReasons, clr.Checks))
 	}
 	logbook.Info("comms", "cleared for bay %s", clr.Bay.ID)
 	span.SetAttributes(telemetry.Bay(*clr.Bay)...)
@@ -170,23 +175,26 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 		api.LandingRequest{ShipID: p.Ship.ID, BayID: bay, TouchdownMassT: mass}, &landing)
 	resends += n
 	var se *api.StatusError
+	if errors.As(err, &se) && se.RemainingSeconds != nil {
+		span.SetAttributes(telemetry.Remaining.Float64(*se.RemainingSeconds))
+	}
 	switch {
 	case err == nil:
 		logbook.Info("helm", "landed at bay %s", bay)
 		span.SetAttributes(telemetry.LandingResult.String(landing.Status), telemetry.Remaining.Float64(landing.RemainingSeconds))
-		return finish(OutcomeLanded)
+		return finish(OutcomeLanded, fmt.Sprintf("Landed at bay %s with %.1f s to spare", bay, landing.RemainingSeconds))
 	case errors.As(err, &se) && se.Status == http.StatusGone:
 		logbook.Warn("helm", "landing refused at bay %s, going around", bay)
 		span.SetAttributes(telemetry.LandingResult.String(se.Code))
 		res.Retryable = true
 		if se.Code == "clearance_bumped" {
-			return finish(OutcomeBumped)
+			return finish(OutcomeBumped, se.Message)
 		}
-		return finish(OutcomeExpired)
+		return finish(OutcomeExpired, se.Message)
 	case errors.As(err, &se) && se.Status == http.StatusConflict:
 		logbook.Warn("helm", "landing refused at bay %s", bay)
 		span.SetAttributes(telemetry.LandingResult.String(se.Code))
-		return finish(OutcomeRefused)
+		return finish(OutcomeRefused, se.Message)
 	case !errors.As(err, &se):
 		// The station may have recorded the landing, so give the bay back.
 		_ = p.Depart(context.WithoutCancel(ctx), res, plan.Manifest)

@@ -91,6 +91,8 @@ type BaysResponse struct {
 type ErrorResponse struct {
 	Code    string `json:"error"`
 	Message string `json:"message,omitempty"`
+	// RemainingSeconds is set when a landing is refused, and is negative for a late ship.
+	RemainingSeconds *float64 `json:"remaining_s,omitempty"`
 }
 
 // StatusError is a non-2xx reply.

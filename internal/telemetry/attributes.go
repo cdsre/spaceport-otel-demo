@@ -26,6 +26,7 @@ const (
 	PassengersLeft   = attribute.Key("spaceport.station.passengers.available")
 	CargoLeft        = attribute.Key("spaceport.station.cargo.available_t")
 	Outcome          = attribute.Key("spaceport.outcome")
+	OutcomeMessage   = attribute.Key("spaceport.outcome.message")
 	DockDuration     = attribute.Key("spaceport.dock.duration_s")
 	ApproachDuration = attribute.Key("spaceport.approach.duration_s")
 	Corrections      = attribute.Key("spaceport.approach.course_corrections")

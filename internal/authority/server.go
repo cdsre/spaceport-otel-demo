@@ -100,6 +100,9 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 	logbook.Info("clearance", "%s to %s: %s %v", req.Ship.Name, st.Name, resp.Decision, resp.DenialReasons)
 	span.SetAttributes(telemetry.Checks(resp.Checks)...)
 	span.SetAttributes(telemetry.Denial(resp.DenialReasons, resp.Retryable)...)
+	if resp.Decision == api.Denied {
+		span.SetAttributes(telemetry.OutcomeMessage.String(domain.Explain(resp.DenialReasons, resp.Checks)))
+	}
 	labels := []attribute.KeyValue{attribute.String("spaceport.station.id", st.ID), telemetry.Decision.String(resp.Decision)}
 	if resp.Bay != nil {
 		span.SetAttributes(telemetry.Bay(*resp.Bay)...)
