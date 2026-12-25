@@ -33,7 +33,7 @@ Every container also prints traditional log lines. Nothing is hidden: the cause 
 
 ```bash
 task logs:grep -- expired
-task logs:grep -- salt-comet
+task logs:grep -- SHIP     # a ship you want to follow
 ```
 
 Give it five minutes. Which ship lost its clearance? What was it carrying? What do the others have in common?
@@ -61,7 +61,7 @@ Neither attribute explains it alone: `4.2.0` ships land fine with other cargo, a
 task rollout:firmware   # two of the three affected ships get the fix
 ```
 
-Compare outcomes for the old and new firmware, looking only at the cargo that caused trouble. The third ship is your control. When you are convinced, run `task rollout:all`. `task rollout:undo` puts everything back.
+Give it another ten minutes, then compare outcomes for the old and new firmware, looking only at the cargo that caused trouble. The third ship is your control. When you are convinced, run `task rollout:all`. `task rollout:undo` puts everything back.
 
 ## More mysteries
 
@@ -86,7 +86,7 @@ To let a room full of people use the map, set `MAP_BIND=0.0.0.0` in `.env` and r
 
 ## Solar storms
 
-`task weather:storm` delays or loses about a third of the messages ships send. `task weather:clear` ends it.
+`task weather:storm` delays every message ships send and loses about 30% of the messages or their replies. `task weather:clear` ends it.
 
 Ships resend when no reply comes. Sometimes the station had already acted and only the reply was lost, so stations recognise repeats instead of booking a second bay. Look for `http.request.resend_count` on client spans and `spaceport.request.replayed` on server spans.
 

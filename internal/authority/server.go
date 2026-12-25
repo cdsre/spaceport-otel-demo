@@ -2,6 +2,7 @@
 package authority
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -78,6 +79,11 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 	if alliance.Passed || req.Mayday {
 		resp = api.ClearanceResponse{}
 		if err := api.Post(ctx, s.client, st.URL, "/reservations", "/reservations", req, &resp); err != nil {
+			var answered *api.StatusError
+			if errors.As(err, &answered) {
+				fail(answered.Status, answered.Code, answered.Message)
+				return
+			}
 			span.SetStatus(codes.Error, "station did not answer")
 			slog.ErrorContext(ctx, "station did not answer", "spaceport.station.id", st.ID, "error", err)
 			fail(http.StatusBadGateway, "station_unreachable", st.Name+" did not answer")

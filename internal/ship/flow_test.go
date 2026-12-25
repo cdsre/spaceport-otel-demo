@@ -2,6 +2,7 @@ package ship
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -416,5 +417,29 @@ func TestNoSpanLosesAttributes(t *testing.T) {
 		if s.DroppedAttributes > 0 {
 			t.Errorf("%s dropped %d attributes", s.Name, s.DroppedAttributes)
 		}
+	}
+}
+
+func TestLateResendIsNotReportedAsAnOutage(t *testing.T) {
+	w := newWorld(t, 20*time.Millisecond)
+	p := plan()
+	req := api.ClearanceRequest{RequestID: "SAMEREQUEST", StationID: "pin", Attempt: 1, Ship: w.pilot.Ship, Manifest: p.Manifest}
+	var out api.ClearanceResponse
+	send := func() error {
+		return api.Post(t.Context(), w.pilot.Client, w.pilot.AuthorityURL, "/clearances", "/clearances", req, &out)
+	}
+	if err := send(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	w.spans.Reset()
+	var se *api.StatusError
+	if err := send(); !errors.As(err, &se) || se.Status != http.StatusConflict || se.Code != "duplicate_clearance" {
+		t.Fatalf("got %v", err)
+	}
+	s := w.find(t, "POST /clearances", trace.SpanKindServer)
+	want(t, s, map[string]any{"error.type": "duplicate_clearance"})
+	if s.Status.Code == codes.Error {
+		t.Error("the station answered, so this is not a fault")
 	}
 }
