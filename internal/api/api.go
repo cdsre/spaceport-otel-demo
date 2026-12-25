@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"spaceport/internal/domain"
+	"spaceport/internal/telemetry"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -91,6 +93,7 @@ type BaysResponse struct {
 type ErrorResponse struct {
 	Code    string `json:"error"`
 	Message string `json:"message,omitempty"`
+	Docking string `json:"docking_status,omitempty"` // what this means for the ship
 	// RemainingSeconds is set when a landing is refused, and is negative for a late ship.
 	RemainingSeconds *float64 `json:"remaining_s,omitempty"`
 }
@@ -134,7 +137,11 @@ func NewClient(timeout time.Duration, base http.RoundTripper) *http.Client {
 		if n, ok := r.Context().Value(resendKey{}).(int); ok && n > 0 {
 			span.SetAttributes(attribute.Int("http.request.resend_count", n))
 		}
-		return base.RoundTrip(r)
+		resp, err := base.RoundTrip(r)
+		if err == nil && resp.StatusCode >= 400 {
+			explain(span, resp)
+		}
+		return resp, err
 	})
 	return &http.Client{Timeout: timeout, Transport: otelhttp.NewTransport(annotate,
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
@@ -142,6 +149,39 @@ func NewClient(timeout time.Duration, base http.RoundTripper) *http.Client {
 			return r.Method + " " + t
 		}))}
 }
+
+// explain copies the reason in an error reply onto the client span that received it.
+func explain(span trace.Span, resp *http.Response) {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	body := &explainedBody{Reader: bytes.NewReader(raw)}
+	resp.Body = body
+	var e ErrorResponse
+	if err != nil || json.Unmarshal(raw, &e) != nil || e.Message == "" {
+		return
+	}
+	if e.Docking != "" {
+		span.SetAttributes(telemetry.Docking(e.Docking, e.Code, e.Message)...)
+	}
+	body.onRead = func() { span.SetStatus(codes.Error, e.Message) }
+}
+
+// explainedBody sets the span's status when first read, because otelhttp clears the message
+// just before it hands the response over.
+type explainedBody struct {
+	io.Reader
+	onRead func()
+}
+
+func (b *explainedBody) Read(p []byte) (int, error) {
+	if b.onRead != nil {
+		b.onRead()
+		b.onRead = nil
+	}
+	return b.Reader.Read(p)
+}
+
+func (b *explainedBody) Close() error { return nil }
 
 type roundTripper func(*http.Request) (*http.Response, error)
 

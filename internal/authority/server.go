@@ -87,7 +87,9 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 			span.SetStatus(codes.Error, "station did not answer")
 			slog.ErrorContext(ctx, "station did not answer", "spacedemo.station.id", st.ID, "error", err)
 			span.SetAttributes(telemetry.Docking("failed", "station_unreachable", st.Name+" did not answer")...)
-			fail(http.StatusBadGateway, "station_unreachable", st.Name+" did not answer")
+			span.SetAttributes(attribute.String("error.type", "station_unreachable"))
+			api.Write(w, http.StatusBadGateway, api.ErrorResponse{
+				Code: "station_unreachable", Message: st.Name + " did not answer", Docking: "failed"})
 			return
 		}
 	}

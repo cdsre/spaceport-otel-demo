@@ -31,7 +31,7 @@ control() { "${dc[@]}" exec -T traffic-control /spaceport control "$@"; }
 spans() {
   jq -cR 'fromjson? | .resourceSpans[]? | (.resource.attributes | map({key, value: (.value | to_entries[0].value)}) | from_entries) as $r
     | .scopeSpans[].spans[]
-    | {name, kind, trace: .traceId, id: .spanId, status: (.status.code // 0), dropped: (.droppedAttributesCount // 0),
+    | {name, kind, trace: .traceId, id: .spanId, status: (.status.code // 0), message: (.status.message // ""), dropped: (.droppedAttributesCount // 0),
        links: [.links[]?.spanId], linkTraces: [.links[]?.traceId], start: (.startTimeUnixNano | tonumber / 1e9),
        service: $r["service.name"], instance: $r["service.instance.id"], resource: $r,
        a: ((.attributes // []) | map({key, value: (.value | to_entries[0].value)}) | from_entries)}' "$out" | jq -s . >"$dir/spans.json"

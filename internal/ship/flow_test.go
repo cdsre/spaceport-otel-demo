@@ -146,8 +146,8 @@ func TestAllianceDenialNeverReachesTheStation(t *testing.T) {
 	dock := w.find(t, "dock", trace.SpanKindInternal)
 	want(t, dock, map[string]any{"spacedemo.docking.status": "denied", "spacedemo.clearance.denial.reason": "alliance_mismatch"})
 	for _, s := range w.spans.GetSpans() {
-		if s.Status.Code == codes.Error {
-			t.Errorf("%s: a denial is not an error", s.Name)
+		if s.Name != "dock" && s.Status.Code == codes.Error {
+			t.Errorf("%s: saying no is not an error", s.Name)
 		}
 		if s.Name == "POST /reservations" {
 			t.Error("the station was called")
@@ -172,8 +172,8 @@ func TestExpiryIsLinkedToTheGrant(t *testing.T) {
 		t.Error("expiry should be its own trace")
 	}
 	want(t, exp, map[string]any{"spacedemo.voyage.id": "v1", "spacedemo.clearance.id": res.Clearance.ClearanceID})
-	if dock := w.find(t, "dock", trace.SpanKindInternal); dock.Status.Code == codes.Error {
-		t.Error("an expired clearance is an outcome, not a fault")
+	if dock := w.find(t, "dock", trace.SpanKindInternal); dock.Status.Code != codes.Error || dock.Status.Description == "" {
+		t.Errorf("a ship that did not land should say why in its status: %+v", dock.Status)
 	}
 	p.Previous, p.Attempt, p.Approach = res.Span, 2, time.Millisecond
 	w.spans.Reset()
@@ -465,6 +465,11 @@ func TestEveryUnsuccessfulDockExplainsItself(t *testing.T) {
 		map[string]any{"spacedemo.docking.status": "expired", "spacedemo.docking.reason": "clearance_expired", "spacedemo.docking.description": msg})
 	if left, _ := attr(dock, "spacedemo.clearance.remaining_s").(float64); left >= 0 {
 		t.Errorf("a late dock should show how late: %v", left)
+	}
+	client := w.find(t, "POST /reservations/{id}/landing", trace.SpanKindClient)
+	want(t, client, map[string]any{"spacedemo.docking.status": "expired", "spacedemo.docking.reason": "clearance_expired", "spacedemo.docking.description": msg})
+	if client.Status.Description != msg || dock.Status.Description != msg {
+		t.Errorf("status messages: client %q, dock %q", client.Status.Description, dock.Status.Description)
 	}
 	wrong := plan()
 	wrong.BayID = "P9"

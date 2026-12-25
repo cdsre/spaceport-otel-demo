@@ -117,6 +117,11 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 	resends := 0
 	finish := func(outcome, reason, description string) Result {
 		res.Outcome = outcome
+		if outcome != OutcomeLanded {
+			// The ship did not do what it set out to, whoever was at fault.
+			span.SetStatus(codes.Error, description)
+			span.SetAttributes(attribute.String("error.type", reason))
+		}
 		if outcome != OutcomeLanded && outcome != OutcomeFailed {
 			// Logged inside the span so the reason appears on the trace's timeline.
 			slog.WarnContext(ctx, description, string(telemetry.DockingStatus), outcome, string(telemetry.DockingReason), reason)
@@ -128,10 +133,13 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 		return res
 	}
 	fail := func(kind string, err error) Result {
-		span.SetAttributes(attribute.String("error.type", kind))
-		span.SetStatus(codes.Error, err.Error())
 		slog.ErrorContext(ctx, "docking failed", "error", err)
-		return finish(OutcomeFailed, kind, err.Error())
+		description := err.Error()
+		var se *api.StatusError
+		if errors.As(err, &se) && se.Message != "" {
+			description = se.Message
+		}
+		return finish(OutcomeFailed, kind, description)
 	}
 
 	clr := &res.Clearance

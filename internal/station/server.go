@@ -159,7 +159,7 @@ func (s *Server) land(w http.ResponseWriter, r *http.Request) {
 		span.SetAttributes(telemetry.LandingResult.String(err.Error()))
 		span.SetAttributes(telemetry.Docking(refusedStatus(err), err.Error(), msg)...)
 		logbook.Warn("bays", "landing refused at bay %s: %v", req.BayID, err)
-		body := api.ErrorResponse{Code: err.Error(), Message: msg}
+		body := api.ErrorResponse{Code: err.Error(), Message: msg, Docking: refusedStatus(err)}
 		if res != nil {
 			body.RemainingSeconds = &remaining
 		}

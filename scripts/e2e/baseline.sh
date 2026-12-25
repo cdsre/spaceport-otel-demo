@@ -39,8 +39,12 @@ check "every dock has a status and description, and a reason unless it landed" \
 # Keys other than ours must belong to the semantic conventions the HTTP instrumentation uses.
 check "custom attributes are all in the spacedemo namespace" \
   '[.[].a | keys[] | select(test("^(spacedemo|http|url|server|client|network|user_agent|error)\\.") | not)] == []'
-check "denied and expired docks are not errors" \
-  '[.[] | select(.name == "dock" and .status == 2 and (.a["spacedemo.docking.status"] | IN("denied", "expired")))] == []'
+check "docks are errors that say why, unless the ship landed" \
+  'all(.[] | select(.name == "dock"); if .a["spacedemo.docking.status"] == "landed" then .status != 2 else .status == 2 and .message == .a["spacedemo.docking.description"] end)'
+check "refused landings say why on the HTTP client span" \
+  '[.[] | select(.kind == 3 and .a["http.response.status_code"] == "410")] | length > 0 and all(.message | startswith("Arrived"))'
+check "saying no is not an error for the authority or station" \
+  '[.[] | select(.kind == 2 and .status == 2 and .a["spacedemo.docking.status"] == "denied")] == []'
 check "departures and turnarounds link to a dock" \
   '([.[] | select(.name == "dock") | .id]) as $d | [.[] | select(.name == "depart" or .name == "turnaround")] | length > 0 and all(.links[0] as $l | $d | index($l) != null)'
 check "resources carry the standard attributes" \

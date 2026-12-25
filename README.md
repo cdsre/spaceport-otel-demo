@@ -105,7 +105,7 @@ Each one flies a single-use ship and prints its trace ID. They ignore storms and
 | `task scenario:mayday` | Two traces linked both ways: one ship's emergency is another's lost bay |
 | `task scenario:turnaround` | Refuelling and customs in parallel, and `held_up_by` saying which was slower |
 | `task scenario:storm` | Resent messages (losses are random, so run it a few times) |
-| `task scenario:station-down` | A real error, unlike the denials above |
+| `task scenario:station-down` | The authority span is an error too, unlike the denials above |
 
 All but `alliance` use Pinhole Outpost, a one-bay station the other ships never visit.
 
@@ -126,7 +126,7 @@ Only the station knows the state of a clearance once it is granted. The authorit
 - **Start with `spacedemo.docking.*`.** On `dock` spans, and on the authority and station spans that made the decision, `status` says what happened (`landed`, `denied`, `expired`), `reason` is a code to group by (`station_full`, `clearance_expired`) and `description` is a sentence, such as "Arrived 11.8 s after the clearance for bay H2 expired". When a ship is turned away, the sentence is also logged on the trace.
 - **Everything of ours is under `spacedemo.*`.** Any other attribute follows the OpenTelemetry conventions.
 - **Every check is recorded, pass or fail:** `spacedemo.check.<name>.passed`, `.required` and `.limit`.
-- **Denied is not broken.** Denials and expiries are outcomes in `spacedemo.docking.status`. Error status is for faults. The one exception is an HTTP client span that receives a 4xx, which OpenTelemetry conventions mark as an error.
+- **A ship that does not land is an error, with the reason as its status message.** The authority and station spans that turned it away are not errors, because saying no is their job. They are errors only when something is broken.
 - **Links join separate traces:** retries to the previous attempt, turnarounds and departures to the docking, expiries to the grant, and maydays to the ship they displaced.
 - `service.name` is the role (`ship`, `station`, `port-authority`, `customs`). `service.instance.id` says which one.
 - **Traffic control is not instrumented.** It is stage machinery that runs the map and the mysteries. Ships keep flying without it.
