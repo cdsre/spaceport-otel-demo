@@ -1,19 +1,21 @@
-// Package ship flies one ship: it requests clearance, approaches, lands and departs.
+// Package ship flies one ship: it requests clearance, approaches, lands, is serviced and departs.
 package ship
 
 import (
 	"context"
+	crand "crypto/rand"
 	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"sync"
 	"time"
 
 	"spaceport/internal/api"
+	"spaceport/internal/control"
 	"spaceport/internal/domain"
+	"spaceport/internal/logbook"
 	"spaceport/internal/telemetry"
-
-	crand "crypto/rand"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -24,20 +26,26 @@ const (
 	OutcomeLanded  = "landed"
 	OutcomeDenied  = "denied"
 	OutcomeExpired = "expired"
+	OutcomeBumped  = "bumped"
 	OutcomeRefused = "refused"
 	OutcomeFailed  = "failed"
 
 	maxAttempts = 3
 )
 
+// Pilot flies one ship. Ship is fixed for the length of a voyage.
 type Pilot struct {
 	Ship         domain.Ship
 	Universe     *domain.Universe
 	AuthorityURL string
-	Client       *http.Client
+	Client       *http.Client // radio: short messages that storms can lose
+	Wired        *http.Client // docked services, which take a while and need no radio
 	Sleep        func(context.Context, time.Duration) error
+	Link         *control.Link
+	Weather      func() string
 }
 
+// Sleep waits for d or until ctx ends.
 func Sleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -51,12 +59,14 @@ func Sleep(ctx context.Context, d time.Duration) error {
 
 // Plan is one attempt to dock.
 type Plan struct {
-	StationID string
-	Manifest  domain.Manifest
-	Attempt   int
-	Approach  time.Duration // 0 lets the navigation computer decide
-	BayID     string        // overrides the assigned bay when set
-	Previous  trace.SpanContext
+	StationID   string
+	Manifest    domain.Manifest
+	Attempt     int
+	Approach    time.Duration // 0 lets the navigation computer decide
+	BayID       string        // overrides the assigned bay when set
+	Previous    trace.SpanContext
+	Mayday      bool
+	HiddenCargo bool // the ship weighs more than its manifest says
 }
 
 type Result struct {
@@ -69,6 +79,16 @@ type Result struct {
 
 func NewVoyageID() string { return "voy-" + crand.Text()[:12] }
 
+func (p *Pilot) phase(name, stationID string, length time.Duration, fn func(*control.Status)) {
+	p.Link.Update(func(s *control.Status) {
+		s.Name, s.Class, s.Alliance = p.Ship.Name, p.Ship.Class, p.Ship.Alliance
+		s.Phase, s.StationID, s.PhaseSince, s.PhaseSeconds = name, stationID, time.Now(), length.Seconds()
+		if fn != nil {
+			fn(s)
+		}
+	})
+}
+
 // Dock makes one docking attempt in its own trace.
 func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 	started := time.Now()
@@ -80,15 +100,25 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 	defer span.End()
 	span.SetAttributes(telemetry.Ship(p.Ship)...)
 	span.SetAttributes(telemetry.Manifest(p.Ship, plan.Manifest)...)
-	span.SetAttributes(telemetry.AttemptNumber.Int(plan.Attempt), attribute.String("spaceport.station.id", plan.StationID))
+	span.SetAttributes(telemetry.AttemptNumber.Int(plan.Attempt), telemetry.Mayday.Bool(plan.Mayday),
+		attribute.String("spaceport.station.id", plan.StationID))
+	if p.Weather != nil {
+		span.SetAttributes(telemetry.Weather.String(p.Weather()))
+	}
 	if st, ok := p.Universe.Station(plan.StationID); ok {
 		span.SetAttributes(telemetry.Station(st)...)
 	}
+	p.phase("requesting", plan.StationID, 0, func(s *control.Status) {
+		s.Mayday, s.BayID, s.ExpiresAt, s.TraceID = plan.Mayday, "", nil, span.SpanContext().TraceID().String()
+	})
 
 	res := Result{Span: span.SpanContext()}
+	resends := 0
 	finish := func(outcome string) Result {
 		res.Outcome = outcome
-		span.SetAttributes(telemetry.Outcome.String(outcome), telemetry.DockDuration.Float64(time.Since(started).Seconds()))
+		span.SetAttributes(telemetry.Outcome.String(outcome), telemetry.Resends.Int(resends),
+			telemetry.DockDuration.Float64(time.Since(started).Seconds()))
+		p.Link.Update(func(s *control.Status) { s.LastOutcome, s.ExpiresAt = outcome, nil })
 		return res
 	}
 	fail := func(kind string, err error) Result {
@@ -99,19 +129,26 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 	}
 
 	clr := &res.Clearance
-	err := api.Post(ctx, p.Client, p.AuthorityURL, "/clearances", "/clearances",
-		api.ClearanceRequest{StationID: plan.StationID, Attempt: plan.Attempt, Ship: p.Ship, Manifest: plan.Manifest}, clr)
+	logbook.Info("comms", "requesting clearance at %s", plan.StationID)
+	n, err := api.PostRetry(ctx, p.Client, p.AuthorityURL, "/clearances", "/clearances", api.ClearanceRequest{
+		RequestID: crand.Text(), StationID: plan.StationID, Attempt: plan.Attempt, Ship: p.Ship, Manifest: plan.Manifest, Mayday: plan.Mayday}, clr)
+	resends += n
 	if err != nil {
 		return fail(errorType(err), err)
 	}
 	span.SetAttributes(telemetry.ClearanceID.String(clr.ClearanceID), telemetry.Decision.String(clr.Decision))
 	if clr.Decision != api.Granted || clr.Bay == nil {
+		logbook.Info("comms", "clearance denied by %s", plan.StationID)
 		span.SetAttributes(telemetry.Denial(clr.DenialReasons, clr.Retryable)...)
 		res.Retryable, res.RetryAfter = clr.Retryable, time.Duration(clr.RetryAfterSeconds*float64(time.Second))
 		return finish(OutcomeDenied)
 	}
+	logbook.Info("comms", "cleared for bay %s", clr.Bay.ID)
 	span.SetAttributes(telemetry.Bay(*clr.Bay)...)
 	span.SetAttributes(telemetry.TTL.Float64(clr.TTLSeconds))
+	if b := clr.Bumped; b != nil {
+		span.SetAttributes(telemetry.BumpedClearance.String(b.ClearanceID), telemetry.BumpedShip.String(b.ShipID))
+	}
 
 	flown, corrections, err := p.approach(ctx, plan, *clr)
 	span.SetAttributes(telemetry.ApproachDuration.Float64(flown.Seconds()), telemetry.Corrections.Int(corrections))
@@ -123,21 +160,36 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 	if plan.BayID != "" {
 		bay = plan.BayID
 	}
+	mass := domain.GrossMassT(p.Ship, plan.Manifest) * (0.997 + 0.006*rand.Float64())
+	if plan.HiddenCargo {
+		mass *= 1.15 + 0.15*rand.Float64()
+	}
+	p.phase("landing", plan.StationID, 0, nil)
 	var landing api.StatusResponse
-	err = api.Post(ctx, p.Client, clr.StationURL, "/reservations/{id}/landing", "/reservations/"+clr.ClearanceID+"/landing",
-		api.LandingRequest{ShipID: p.Ship.ID, BayID: bay}, &landing)
+	n, err = api.PostRetry(ctx, p.Client, clr.StationURL, "/reservations/{id}/landing", "/reservations/"+clr.ClearanceID+"/landing",
+		api.LandingRequest{ShipID: p.Ship.ID, BayID: bay, TouchdownMassT: mass}, &landing)
+	resends += n
 	var se *api.StatusError
 	switch {
 	case err == nil:
+		logbook.Info("helm", "landed at bay %s", bay)
 		span.SetAttributes(telemetry.LandingResult.String(landing.Status), telemetry.Remaining.Float64(landing.RemainingSeconds))
 		return finish(OutcomeLanded)
 	case errors.As(err, &se) && se.Status == http.StatusGone:
+		logbook.Warn("helm", "landing refused at bay %s, going around", bay)
 		span.SetAttributes(telemetry.LandingResult.String(se.Code))
 		res.Retryable = true
+		if se.Code == "clearance_bumped" {
+			return finish(OutcomeBumped)
+		}
 		return finish(OutcomeExpired)
 	case errors.As(err, &se) && se.Status == http.StatusConflict:
+		logbook.Warn("helm", "landing refused at bay %s", bay)
 		span.SetAttributes(telemetry.LandingResult.String(se.Code))
 		return finish(OutcomeRefused)
+	case !errors.As(err, &se):
+		// The station may have recorded the landing, so give the bay back.
+		_ = p.Depart(context.WithoutCancel(ctx), res, plan.Manifest)
 	}
 	return fail(errorType(err), err)
 }
@@ -154,9 +206,11 @@ func (p *Pilot) approach(ctx context.Context, plan Plan, clr api.ClearanceRespon
 	span.SetAttributes(telemetry.Bay(*clr.Bay)...)
 	span.SetAttributes(telemetry.ClearanceID.String(clr.ClearanceID), telemetry.TTL.Float64(clr.TTLSeconds),
 		attribute.String("spaceport.station.id", clr.StationID))
+	p.phase("approaching", plan.StationID, planned, func(s *control.Status) { s.BayID, s.ExpiresAt = clr.Bay.ID, clr.ExpiresAt })
 	start := time.Now()
 	err := p.Sleep(ctx, planned)
 	flown := time.Since(start)
+	logbook.Info("nav", "approach complete, %d course corrections", corrections)
 	span.SetAttributes(telemetry.ApproachDuration.Float64(flown.Seconds()), telemetry.Corrections.Int(corrections))
 	return flown, corrections, err
 }
@@ -164,16 +218,48 @@ func (p *Pilot) approach(ctx context.Context, plan Plan, clr api.ClearanceRespon
 // navigate holds the demo's planted fault: one firmware version flies badly with one cargo type.
 func navigate(s domain.Ship, m domain.Manifest, t domain.Timings) (time.Duration, int) {
 	if s.NavFirmware == "4.2.0" && m.CargoType == "cryogenics" {
-		return pick(t.SlowApproach), 14 + rand.IntN(9)
+		return t.SlowApproach.Pick(), 14 + rand.IntN(9)
 	}
-	return pick(t.Approach), 1 + rand.IntN(4)
+	return t.Approach.Pick(), 1 + rand.IntN(4)
 }
 
-func pick(r domain.Range) time.Duration {
-	if r.Max <= r.Min {
-		return r.Min
+// Turnaround refuels and clears customs in parallel. A failed service is recorded but never strands the ship.
+func (p *Pilot) Turnaround(ctx context.Context, docked Result, m domain.Manifest) {
+	clr := docked.Clearance
+	ctx, span := telemetry.Tracer().Start(ctx, "turnaround", trace.WithNewRoot(), trace.WithLinks(trace.Link{SpanContext: docked.Span}))
+	defer span.End()
+	p.describe(span, clr, m)
+	p.phase("servicing", clr.StationID, 0, func(s *control.Status) { s.TraceID = span.SpanContext().TraceID().String() })
+
+	service := func(path string) (api.ServiceResponse, time.Duration, error) {
+		start := time.Now()
+		var out api.ServiceResponse
+		err := api.Post(ctx, p.Wired, clr.StationURL, "/reservations/{id}/"+path, "/reservations/"+clr.ClearanceID+"/"+path,
+			api.DepartureRequest{ShipID: p.Ship.ID}, &out)
+		return out, time.Since(start), err
 	}
-	return r.Min + rand.N(r.Max-r.Min)
+	var wg sync.WaitGroup
+	var fuelTime, customsTime time.Duration
+	var fuelErr, customsErr error
+	var customs api.ServiceResponse
+	start := time.Now()
+	wg.Go(func() { _, fuelTime, fuelErr = service("refuelling") })
+	wg.Go(func() { customs, customsTime, customsErr = service("customs") })
+	wg.Wait()
+
+	heldUpBy := "refuelling"
+	if customsTime > fuelTime {
+		heldUpBy = "customs"
+	}
+	span.SetAttributes(telemetry.HeldUpBy.String(heldUpBy), telemetry.TurnaroundTime.Float64(time.Since(start).Seconds()),
+		telemetry.RefuelTime.Float64(fuelTime.Seconds()), telemetry.CustomsTime.Float64(customsTime.Seconds()))
+	if customsErr == nil {
+		span.SetAttributes(telemetry.CustomsResult.String(customs.Result), telemetry.CustomsQueueTime.Float64(customs.QueuedSeconds))
+	}
+	if err := errors.Join(fuelErr, customsErr); err != nil {
+		span.SetAttributes(attribute.String("error.type", errorType(err)))
+		span.SetStatus(codes.Error, err.Error())
+	}
 }
 
 // Depart frees the bay in a trace linked to the docking.
@@ -181,66 +267,137 @@ func (p *Pilot) Depart(ctx context.Context, docked Result, m domain.Manifest) er
 	clr := docked.Clearance
 	ctx, span := telemetry.Tracer().Start(ctx, "depart", trace.WithNewRoot(), trace.WithLinks(trace.Link{SpanContext: docked.Span}))
 	defer span.End()
-	span.SetAttributes(telemetry.Ship(p.Ship)...)
-	span.SetAttributes(telemetry.Manifest(p.Ship, m)...)
-	if st, ok := p.Universe.Station(clr.StationID); ok {
-		span.SetAttributes(telemetry.Station(st)...)
-	}
-	span.SetAttributes(telemetry.ClearanceID.String(clr.ClearanceID))
+	p.describe(span, clr, m)
 	var out api.StatusResponse
-	err := api.Post(ctx, p.Client, clr.StationURL, "/reservations/{id}/departure", "/reservations/"+clr.ClearanceID+"/departure",
+	n, err := api.PostRetry(ctx, p.Client, clr.StationURL, "/reservations/{id}/departure", "/reservations/"+clr.ClearanceID+"/departure",
 		api.DepartureRequest{ShipID: p.Ship.ID}, &out)
+	span.SetAttributes(telemetry.Resends.Int(n))
 	if err != nil {
 		span.SetAttributes(attribute.String("error.type", errorType(err)))
 		span.SetStatus(codes.Error, err.Error())
 		return err
 	}
+	logbook.Info("helm", "departed bay %s", clr.Bay.ID)
 	span.SetAttributes(telemetry.DepartureResult.String(out.Status))
 	return nil
 }
 
-// Stay waits at the bay, then departs even if ctx ends, so the bay is always freed.
-func (p *Pilot) Stay(ctx context.Context, docked Result, m domain.Manifest, d time.Duration) error {
-	_ = p.Sleep(ctx, d)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+func (p *Pilot) describe(span trace.Span, clr api.ClearanceResponse, m domain.Manifest) {
+	span.SetAttributes(telemetry.Ship(p.Ship)...)
+	span.SetAttributes(telemetry.Manifest(p.Ship, m)...)
+	if st, ok := p.Universe.Station(clr.StationID); ok {
+		span.SetAttributes(telemetry.Station(st)...)
+	}
+	if clr.Bay != nil {
+		span.SetAttributes(telemetry.Bay(*clr.Bay)...)
+	}
+	span.SetAttributes(telemetry.ClearanceID.String(clr.ClearanceID))
+}
+
+// Stay runs while in the bay, then departs even if ctx ends, so the bay is always freed.
+func (p *Pilot) Stay(ctx context.Context, docked Result, m domain.Manifest, during func(context.Context)) error {
+	p.phase("docked", docked.Clearance.StationID, 0, nil)
+	during(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
 	return p.Depart(ctx, docked, m)
 }
 
 // Fly makes voyages until ctx ends.
 func (p *Pilot) Fly(ctx context.Context) {
-	for p.Sleep(ctx, pick(p.Universe.Timings.Transit)) == nil {
-		p.voyage(ctx)
+	original := p.Ship.NavFirmware
+	loaded := ""
+	for {
+		transit := p.Universe.Timings.Transit.Pick()
+		p.phase("transit", "", transit, func(s *control.Status) { s.BayID = "" })
+		if p.Sleep(ctx, transit) != nil {
+			return
+		}
+		// Conditions are read once, so they cannot change part way through a voyage.
+		d := p.Link.Directives()
+		voyage := *p
+		voyage.Ship.NavFirmware = original
+		if d.Firmware != "" {
+			voyage.Ship.NavFirmware = d.Firmware
+		}
+		if fw := voyage.Ship.NavFirmware; fw != loaded {
+			logbook.Info("nav", "firmware %s loaded", fw)
+			loaded = fw
+		}
+		voyage.voyage(ctx, d)
 	}
 }
 
-func (p *Pilot) voyage(ctx context.Context) {
-	m, station := p.randomManifest(), p.randomStation()
+func (p *Pilot) voyage(ctx context.Context, d control.Directives) {
+	m, stationID := p.randomManifest(), p.randomStation()
+	if d.LoiterAt != "" {
+		stationID = d.LoiterAt
+	}
+	logbook.Info("cargo", "%s aboard, %.0f t, %d passengers", m.CargoType, m.CargoMassT, m.Passengers)
 	var previous trace.SpanContext
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		res := p.Dock(ctx, Plan{StationID: station, Manifest: m, Attempt: attempt, Previous: previous})
+		res := p.Dock(ctx, Plan{StationID: stationID, Manifest: m, Attempt: attempt, Previous: previous, HiddenCargo: d.HiddenCargo})
 		if res.Outcome == OutcomeLanded {
-			if err := p.Stay(ctx, res, m, pick(p.Universe.Timings.Docked)); err != nil {
+			err := p.Stay(ctx, res, m, func(ctx context.Context) {
+				p.Turnaround(ctx, res, m)
+				if d.LoiterAt != "" {
+					p.phase("docked", stationID, 0, nil)
+					_ = p.Sleep(ctx, p.Universe.Timings.Loiter.Pick())
+				}
+			})
+			if err != nil {
 				slog.Error("departure failed", "error", err)
 			}
 			return
 		}
-		if !res.Retryable || p.Sleep(ctx, res.RetryAfter) != nil {
+		if !res.Retryable {
+			return
+		}
+		p.phase("holding", stationID, res.RetryAfter, nil)
+		if p.Sleep(ctx, res.RetryAfter) != nil {
 			return
 		}
 		previous = res.Span
 	}
 }
 
-var cargoTypes = []struct {
-	name   string
-	hazard int
-}{{"cryogenics", 1}, {"cryogenics", 1}, {"foodstuffs", 0}, {"machinery", 0}, {"medical", 1}, {"ore", 0}, {"reactor-fuel", 3}}
+// Charter waits for orders from the map and flies each one once.
+func (p *Pilot) Charter(ctx context.Context) {
+	last := ""
+	idle := func() { p.phase("idle", "", 0, func(s *control.Status) { s.BayID, s.Mayday = "", false }) }
+	idle()
+	for p.Sleep(ctx, 200*time.Millisecond) == nil {
+		o := p.Link.Directives().Order
+		if o == nil || o.ID == last || p.Universe.ValidateOrder(*o) != nil {
+			continue
+		}
+		last = o.ID
+		flight := *p
+		var m domain.Manifest
+		flight.Ship, m = o.Build(p.Ship.ID, NewVoyageID())
+		logbook.Info("charter", "%s flying to %s", o.Callsign, o.StationID)
+		res := flight.Dock(ctx, Plan{StationID: o.StationID, Manifest: m, Attempt: 1, Mayday: o.Mayday})
+		report := control.Flight{OrderID: o.ID, State: "done", Outcome: res.Outcome, TraceID: res.Span.TraceID().String()}
+		for _, r := range res.Clearance.DenialReasons {
+			report.Reasons = append(report.Reasons, string(r))
+		}
+		p.Link.SetFlight(report)
+		if res.Outcome == OutcomeLanded {
+			if err := flight.Stay(ctx, res, m, func(ctx context.Context) { flight.Turnaround(ctx, res, m) }); err != nil {
+				slog.Error("departure failed", "error", err)
+			}
+		}
+		idle()
+	}
+}
+
+// Cryogenics is listed twice to make it twice as common.
+var cargoTypes = append([]domain.Cargo{{Name: "cryogenics", Hazard: 1}}, domain.Cargoes...)
 
 func (p *Pilot) randomManifest() domain.Manifest {
 	c := cargoTypes[rand.IntN(len(cargoTypes))]
 	return domain.Manifest{
-		VoyageID: NewVoyageID(), CargoType: c.name, HazardClass: c.hazard,
+		VoyageID: NewVoyageID(), CargoType: c.Name, HazardClass: c.Hazard,
 		CargoMassT: float64(int(p.Ship.CargoCapacityT * (0.2 + 0.8*rand.Float64()))),
 		Passengers: rand.IntN(p.Ship.PassengerCapacity + 1),
 	}
@@ -273,6 +430,8 @@ func errorType(err error) string {
 		return "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
+	case errors.Is(err, errNoReply):
+		return "no_reply"
 	}
 	return "request_failed"
 }

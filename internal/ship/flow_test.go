@@ -2,12 +2,14 @@ package ship
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"spaceport/internal/api"
 	"spaceport/internal/authority"
+	"spaceport/internal/customs"
 	"spaceport/internal/domain"
 	"spaceport/internal/station"
 
@@ -25,6 +27,7 @@ type world struct {
 	spans   *tracetest.InMemoryExporter
 	station *station.Server
 	stop    func()
+	customs *httptest.Server
 }
 
 func newWorld(t *testing.T, ttl time.Duration) *world {
@@ -34,23 +37,26 @@ func newWorld(t *testing.T, ttl time.Duration) *world {
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 	st := domain.Station{ID: "pin", Name: "Pin", Kind: "station", Alliance: "helion", ClearanceTTL: ttl, PassengerCapacity: 10, CargoCapacityT: 100,
 		Bays: []domain.Bay{{ID: "P1", MaxLengthM: 50, MaxMassT: 500, Collars: []string{"ring"}, HazmatRating: 1}}}
-	ss, err := station.NewServer(st, time.Millisecond)
+	ss, err := station.NewServer(st, domain.Timings{MaxStay: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
+	cs := httptest.NewServer(customs.NewServer(1, domain.Range{Min: 30 * time.Millisecond}).Handler())
+	t.Cleanup(cs.Close)
+	ss.Customs, ss.CustomsURL = api.NewClient(time.Second, nil), cs.URL
 	sts := httptest.NewServer(ss.Handler())
 	t.Cleanup(sts.Close)
 	st.URL = sts.URL
 	u := &domain.Universe{Stations: []domain.Station{st}}
-	as, err := authority.NewServer(u, api.NewClient(time.Second))
+	as, err := authority.NewServer(u, api.NewClient(time.Second, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ats := httptest.NewServer(as.Handler())
 	t.Cleanup(ats.Close)
-	return &world{spans: exp, station: ss, stop: sts.Close, pilot: &Pilot{
+	return &world{spans: exp, station: ss, stop: sts.Close, customs: cs, pilot: &Pilot{
 		Ship:     domain.Ship{ID: "s", Name: "S", Class: "courier", Alliance: "helion", LengthM: 40, DryMassT: 90, Collar: "ring", NavFirmware: "4.1.3"},
-		Universe: u, AuthorityURL: ats.URL, Client: api.NewClient(time.Second), Sleep: Sleep}}
+		Universe: u, AuthorityURL: ats.URL, Client: api.NewClient(time.Second, nil), Wired: api.NewClient(time.Second, nil), Sleep: Sleep}}
 }
 
 func plan() Plan {
@@ -206,7 +212,7 @@ func TestStayFreesTheBayEvenWhenCancelled(t *testing.T) {
 	res := w.pilot.Dock(t.Context(), p)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := w.pilot.Stay(ctx, res, p.Manifest, time.Hour); err != nil {
+	if err := w.pilot.Stay(ctx, res, p.Manifest, func(ctx context.Context) { _ = Sleep(ctx, time.Hour) }); err != nil {
 		t.Fatal(err)
 	}
 	if len(w.station.Ledger.Availability().FreeBays) != 1 {
@@ -223,7 +229,7 @@ func TestSlowApproachNeedsBothFactors(t *testing.T) {
 	for _, c := range []struct {
 		fw, cargo string
 		slow      bool
-	}{{"4.2.0", "cryogenics", true}, {"4.2.0", "ore", false}, {"4.1.3", "cryogenics", false}} {
+	}{{"4.2.0", "cryogenics", true}, {"4.2.0", "ore", false}, {"4.1.3", "cryogenics", false}, {"4.2.1", "cryogenics", false}} {
 		d, _ := navigate(domain.Ship{NavFirmware: c.fw}, domain.Manifest{CargoType: c.cargo}, tm)
 		if (d >= 100) != c.slow {
 			t.Errorf("%s + %s took %v", c.fw, c.cargo, d)
@@ -240,12 +246,12 @@ func TestPlantedFaultIsNotConfounded(t *testing.T) {
 	classes, collars := map[string]bool{}, map[string]bool{}
 	healthyClass, healthyCollar := false, false
 	for _, s := range u.Ships {
-		if !s.ScenarioOnly && s.NavFirmware == "4.2.0" {
+		if s.Autonomous() && s.NavFirmware == "4.2.0" {
 			classes[s.Class], collars[s.Collar] = true, true
 		}
 	}
 	for _, s := range u.Ships {
-		if !s.ScenarioOnly && s.NavFirmware != "4.2.0" {
+		if s.Autonomous() && s.NavFirmware != "4.2.0" {
 			healthyClass = healthyClass || classes[s.Class]
 			healthyCollar = healthyCollar || collars[s.Collar]
 		}
@@ -256,15 +262,159 @@ func TestPlantedFaultIsNotConfounded(t *testing.T) {
 	hazard := map[int]map[string]bool{}
 	cryo := -1
 	for _, c := range cargoTypes {
-		if hazard[c.hazard] == nil {
-			hazard[c.hazard] = map[string]bool{}
+		if hazard[c.Hazard] == nil {
+			hazard[c.Hazard] = map[string]bool{}
 		}
-		hazard[c.hazard][c.name] = true
-		if c.name == "cryogenics" {
-			cryo = c.hazard
+		hazard[c.Hazard][c.Name] = true
+		if c.Name == "cryogenics" {
+			cryo = c.Hazard
 		}
 	}
 	if len(hazard[cryo]) < 2 {
 		t.Error("cryogenics is the only cargo in its hazard class")
+	}
+}
+
+// script makes the radio lose the replies or requests it is told to, in order.
+func (w *world) script(rolls ...float64) {
+	radio := &Radio{Base: http.DefaultTransport, Storm: func() bool { return true }, Chance: func() float64 {
+		if len(rolls) == 0 {
+			return 1
+		}
+		c := rolls[0]
+		rolls = rolls[1:]
+		return c
+	}}
+	w.pilot.Client = api.NewClient(time.Second, radio)
+}
+
+func TestLostRepliesDoNotBookTwice(t *testing.T) {
+	const requestLost, replyLost, delivered = 0.0, 0.2, 1.0
+	w := newWorld(t, time.Minute)
+	w.script(replyLost, requestLost, delivered, replyLost, delivered)
+	p := plan()
+	res := w.pilot.Dock(t.Context(), p)
+	if res.Outcome != OutcomeLanded || !res.Clearance.Replayed {
+		t.Fatalf("got %+v", res)
+	}
+	if n := len(w.station.Ledger.Occupants()); n != 1 {
+		t.Fatalf("%d bays held", n)
+	}
+	want(t, w.find(t, "dock", trace.SpanKindInternal), map[string]any{"spaceport.comms.resends": int64(3)})
+	resent := map[string]bool{}
+	for _, s := range w.spans.GetSpans() {
+		if s.SpanKind == trace.SpanKindClient && attr(s, "http.request.resend_count") != nil {
+			resent[s.Name] = true
+		}
+	}
+	if !resent["POST /clearances"] || !resent["POST /reservations/{id}/landing"] {
+		t.Errorf("resends should be visible on client spans: %v", resent)
+	}
+	w.script(replyLost)
+	if err := w.pilot.Depart(t.Context(), res, p.Manifest); err != nil || len(w.station.Ledger.Occupants()) != 0 {
+		t.Fatalf("departure: %v", err)
+	}
+}
+
+func TestShipThatNeverHearsItLandedGivesTheBayBack(t *testing.T) {
+	w := newWorld(t, time.Minute)
+	w.script(1, 0.2, 0.2, 0.2, 0.2)
+	if res := w.pilot.Dock(t.Context(), plan()); res.Outcome != OutcomeFailed {
+		t.Fatalf("got %+v", res)
+	}
+	if n := len(w.station.Ledger.Occupants()); n != 0 {
+		t.Fatalf("%d bays leaked", n)
+	}
+}
+
+func TestMaydayAndVictimLinkToEachOther(t *testing.T) {
+	w := newWorld(t, time.Minute)
+	victim := *w.pilot
+	victim.Ship.ID = "victim"
+	done := make(chan Result)
+	reserved := make(chan struct{})
+	release := make(chan struct{})
+	victim.Sleep = func(context.Context, time.Duration) error { close(reserved); <-release; return nil }
+	go func() { done <- victim.Dock(context.Background(), plan()) }()
+	<-reserved
+
+	p := plan()
+	p.Mayday = true
+	w.pilot.Ship.Alliance = "meridian" // a mayday overrides alliances
+	hurt := w.pilot.Dock(t.Context(), p)
+	close(release)
+	bumped := <-done
+	if hurt.Outcome != OutcomeLanded || bumped.Outcome != OutcomeBumped || !bumped.Retryable {
+		t.Fatalf("mayday=%s victim=%s", hurt.Outcome, bumped.Outcome)
+	}
+	linked := func(from, to trace.TraceID) bool {
+		for range 200 {
+			for _, s := range w.spans.GetSpans() {
+				for _, l := range s.Links {
+					if s.SpanContext.TraceID() == from && l.SpanContext.TraceID() == to {
+						return true
+					}
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return false
+	}
+	if !linked(hurt.Span.TraceID(), bumped.Span.TraceID()) || !linked(bumped.Span.TraceID(), hurt.Span.TraceID()) {
+		t.Error("the two traces should link both ways")
+	}
+	for _, s := range w.spans.GetSpans() {
+		if s.Name == "POST /clearances" && s.SpanKind == trace.SpanKindServer && attr(s, "spaceport.mayday") == true {
+			want(t, s, map[string]any{"spaceport.check.alliance.passed": false, "spaceport.clearance.alliance_override": true,
+				"spaceport.clearance.bumped.ship_id": "victim"})
+		}
+	}
+}
+
+func TestTurnaround(t *testing.T) {
+	w := newWorld(t, time.Minute)
+	p := plan()
+	res := w.pilot.Dock(t.Context(), p)
+	w.pilot.Turnaround(t.Context(), res, p.Manifest)
+	turn := w.find(t, "turnaround", trace.SpanKindInternal)
+	want(t, turn, map[string]any{"spaceport.turnaround.held_up_by": "customs", "spaceport.customs.result": "cleared"})
+	inspection := w.find(t, "POST /inspections", trace.SpanKindServer)
+	if inspection.SpanContext.TraceID() != turn.SpanContext.TraceID() {
+		t.Error("the inspection should be in the turnaround trace")
+	}
+
+	w.customs.Close()
+	w.spans.Reset()
+	if err := w.pilot.Stay(t.Context(), res, p.Manifest, func(ctx context.Context) { w.pilot.Turnaround(ctx, res, p.Manifest) }); err != nil {
+		t.Fatalf("a customs outage must not strand the ship: %v", err)
+	}
+	turn = w.find(t, "turnaround", trace.SpanKindInternal)
+	want(t, turn, map[string]any{"error.type": "customs_unreachable"})
+	if turn.Status.Code != codes.Error {
+		t.Error("a customs outage is an error")
+	}
+}
+
+func TestHiddenCargoShowsOnlyOnTheScales(t *testing.T) {
+	w := newWorld(t, time.Minute)
+	p := plan()
+	p.HiddenCargo = true
+	w.pilot.Dock(t.Context(), p)
+	land := w.find(t, "POST /reservations/{id}/landing", trace.SpanKindServer)
+	if d, _ := attr(land, "spaceport.bay.mass_discrepancy_t").(float64); d < 10 {
+		t.Errorf("discrepancy %v", d)
+	}
+	if attr(w.find(t, "dock", trace.SpanKindInternal), "spaceport.bay.measured_mass_t") != nil {
+		t.Error("the smuggler's own span should not confess")
+	}
+}
+
+func TestNoSpanLosesAttributes(t *testing.T) {
+	w := newWorld(t, time.Minute)
+	w.pilot.Dock(t.Context(), plan())
+	for _, s := range w.spans.GetSpans() {
+		if s.DroppedAttributes > 0 {
+			t.Errorf("%s dropped %d attributes", s.Name, s.DroppedAttributes)
+		}
 	}
 }

@@ -66,7 +66,7 @@ func Setup(ctx context.Context, service, instance, version string, extra ...attr
 	otel.SetMeterProvider(mp)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
 	slog.SetDefault(slog.New(slog.NewMultiHandler(
-		slog.NewJSONHandler(os.Stderr, nil),
+		slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}),
 		otelslog.NewHandler(scope, otelslog.WithLoggerProvider(lp)),
 	)))
 	return func(ctx context.Context) error {

@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"spaceport/internal/api"
+	"spaceport/internal/control"
 	"spaceport/internal/domain"
+	"spaceport/internal/logbook"
 	"spaceport/internal/telemetry"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -18,12 +20,15 @@ import (
 
 type Server struct {
 	Ledger     *Ledger
-	retryAfter time.Duration
+	Timings    domain.Timings
+	Conditions func() control.Directives
+	Customs    *http.Client
+	CustomsURL string
 }
 
-func NewServer(st domain.Station, retryAfter time.Duration) (*Server, error) {
-	s := &Server{retryAfter: retryAfter}
-	s.Ledger = NewLedger(st, time.Now, s.recordExpiry)
+func NewServer(st domain.Station, t domain.Timings) (*Server, error) {
+	s := &Server{Timings: t, Conditions: func() control.Directives { return control.Directives{} }}
+	s.Ledger = NewLedger(st, t.MaxStay, time.Now, s.recordRelease)
 	m := telemetry.Meter()
 	occupied, err := m.Int64ObservableGauge("spaceport.station.bays.occupied", metric.WithUnit("{bay}"),
 		metric.WithDescription("Bays reserved or in use"))
@@ -49,6 +54,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /reservations", s.reserve)
 	mux.HandleFunc("POST /reservations/{id}/landing", s.land)
 	mux.HandleFunc("POST /reservations/{id}/departure", s.depart)
+	mux.HandleFunc("POST /reservations/{id}/refuelling", s.refuel)
+	mux.HandleFunc("POST /reservations/{id}/customs", s.customs)
 	mux.HandleFunc("GET /bays", func(w http.ResponseWriter, _ *http.Request) {
 		api.Write(w, http.StatusOK, api.BaysResponse{
 			Free: len(s.Ledger.Availability().FreeBays), Total: len(s.Ledger.Station.Bays)})
@@ -67,7 +74,8 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 	}
 	span.SetAttributes(telemetry.Ship(req.Ship)...)
 	span.SetAttributes(telemetry.Manifest(req.Ship, req.Manifest)...)
-	span.SetAttributes(telemetry.ClearanceID.String(req.ClearanceID), telemetry.AttemptNumber.Int(req.Attempt))
+	span.SetAttributes(telemetry.ClearanceID.String(req.ClearanceID), telemetry.AttemptNumber.Int(req.Attempt),
+		telemetry.Mayday.Bool(req.Mayday))
 	err := domain.Validate(req.Ship, req.Manifest)
 	if req.ClearanceID == "" {
 		err = errors.Join(err, errors.New("clearance_id is required"))
@@ -77,22 +85,41 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	d, err := s.Ledger.Reserve(r.Context(), req.ClearanceID, req.Ship, req.Manifest, req.Attempt)
+	d, err := s.Ledger.Reserve(r.Context(), Request{
+		ClearanceID: req.ClearanceID, Ship: req.Ship, Manifest: req.Manifest, Attempt: req.Attempt, Mayday: req.Mayday})
 	if err != nil {
 		span.SetAttributes(attribute.String("error.type", err.Error()))
 		api.WriteError(w, http.StatusConflict, err.Error(), "")
 		return
 	}
-	resp := api.ClearanceResponse{ClearanceID: req.ClearanceID, StationID: st.ID, Decision: api.Denied, Checks: d.Checks}
+	resp := api.ClearanceResponse{ClearanceID: req.ClearanceID, StationID: st.ID, Decision: api.Denied, Checks: d.Checks, Replayed: d.Replayed}
+	span.SetAttributes(telemetry.Replayed.Bool(d.Replayed))
+	occupants := make([]string, len(d.Occupants))
+	for i, o := range d.Occupants {
+		occupants[i] = o.Ship.ID
+	}
+	span.SetAttributes(telemetry.Occupants.StringSlice(occupants))
+	if len(d.Occupants) > 0 {
+		o := d.Occupants[0]
+		span.SetAttributes(telemetry.LongestStayShip.String(o.Ship.ID), telemetry.LongestStay.Float64(d.At.Sub(o.GrantedAt).Seconds()))
+	}
+	if b := d.Bumped; b != nil {
+		resp.Bumped = &api.Bumped{ClearanceID: b.ClearanceID, ShipID: b.Ship.ID}
+		span.SetAttributes(telemetry.BumpedClearance.String(b.ClearanceID), telemetry.BumpedShip.String(b.Ship.ID))
+		span.AddLink(trace.Link{SpanContext: b.Grant})
+		logbook.Warn("traffic", "mayday from %s, reservation for %s withdrawn", req.Ship.Name, b.Ship.Name)
+	}
 	if res := d.Reservation; res != nil {
 		resp.Decision, resp.Bay = api.Granted, &res.Bay
 		resp.TTLSeconds, resp.ExpiresAt = st.ClearanceTTL.Seconds(), &res.ExpiresAt
 		span.SetAttributes(telemetry.Bay(res.Bay)...)
 		span.SetAttributes(telemetry.TTL.Float64(resp.TTLSeconds))
+		logbook.Info("bays", "bay %s reserved for %s", res.Bay.ID, req.Ship.Name)
 	} else {
+		logbook.Info("bays", "no bay for %s: %v", req.Ship.Name, d.Reasons)
 		resp.DenialReasons, resp.Retryable = d.Reasons, d.Retryable
 		if d.Retryable {
-			resp.RetryAfterSeconds = s.retryAfter.Seconds()
+			resp.RetryAfterSeconds = s.Timings.Approach.Min.Seconds()
 		}
 		span.SetAttributes(telemetry.Denial(d.Reasons, d.Retryable)...)
 	}
@@ -111,15 +138,40 @@ func (s *Server) land(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, span, err)
 		return
 	}
-	res, now, err := s.Ledger.Land(r.PathValue("id"), req.ShipID, req.BayID)
+	t, err := s.Ledger.Land(r.PathValue("id"), req.ShipID, req.BayID)
+	res := t.Reservation
 	s.describe(span, r.PathValue("id"), res)
-	span.SetAttributes(telemetry.BayRequested.String(req.BayID))
+	span.SetAttributes(telemetry.BayRequested.String(req.BayID), telemetry.Replayed.Bool(t.Replayed))
 	var remaining float64
 	if res != nil {
-		remaining = res.ExpiresAt.Sub(now).Seconds()
+		remaining = res.ExpiresAt.Sub(t.At).Seconds()
 		span.SetAttributes(telemetry.Remaining.Float64(remaining))
+		if b := res.BumpedBy; b != nil {
+			span.SetAttributes(telemetry.BumpedByShip.String(b.ShipID))
+			span.AddLink(trace.Link{SpanContext: b.Grant})
+		}
+	}
+	switch {
+	case err != nil:
+		logbook.Warn("bays", "landing refused at bay %s: %v", req.BayID, err)
+	case !t.Replayed:
+		clamp := s.clamp(res, req.TouchdownMassT)
+		span.SetAttributes(telemetry.ClampDuration.Float64(clamp.Seconds()),
+			telemetry.MeasuredMass.Float64(req.TouchdownMassT),
+			telemetry.MassDiscrepancy.Float64(req.TouchdownMassT-domain.GrossMassT(res.Ship, res.Manifest)))
+		logbook.Info("bays", "touchdown at bay %s, %.1f t on the scales", res.Bay.ID, req.TouchdownMassT)
+		wait(r.Context(), clamp)
+		logbook.Info("bays", "bay %s clamps closed", res.Bay.ID)
 	}
 	finish(w, span, telemetry.LandingResult, "landed", remaining, err)
+}
+
+// clamp is how long the bay takes to secure the ship.
+func (s *Server) clamp(r *Reservation, massT float64) time.Duration {
+	if d := s.Conditions(); d.SlowBay == r.Bay.ID && massT > d.SlowAboveT {
+		return s.Timings.SlowClamping.Pick()
+	}
+	return s.Timings.Clamping.Pick()
 }
 
 func (s *Server) depart(w http.ResponseWriter, r *http.Request) {
@@ -129,21 +181,106 @@ func (s *Server) depart(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, span, err)
 		return
 	}
-	res, now, err := s.Ledger.Depart(r.PathValue("id"), req.ShipID)
+	t, err := s.Ledger.Depart(r.PathValue("id"), req.ShipID)
+	res := t.Reservation
 	s.describe(span, r.PathValue("id"), res)
+	span.SetAttributes(telemetry.Replayed.Bool(t.Replayed))
 	if res != nil && !res.LandedAt.IsZero() {
-		span.SetAttributes(telemetry.DockedDuration.Float64(now.Sub(res.LandedAt).Seconds()))
+		span.SetAttributes(telemetry.DockedDuration.Float64(t.At.Sub(res.LandedAt).Seconds()))
+	}
+	if err == nil && !t.Replayed {
+		logbook.Info("bays", "bay %s released", res.Bay.ID)
 	}
 	finish(w, span, telemetry.DepartureResult, "departed", 0, err)
 }
 
-func (s *Server) recordExpiry(r Reservation) {
-	ctx, span := telemetry.Tracer().Start(context.Background(), "expire reservation",
+// docked reads a service request from a ship and checks it is in a bay here.
+func (s *Server) docked(w http.ResponseWriter, r *http.Request) (*Reservation, bool) {
+	span := trace.SpanFromContext(r.Context())
+	var req api.DepartureRequest
+	if err := api.Read(w, r, &req); err != nil {
+		badRequest(w, span, err)
+		return nil, false
+	}
+	res, err := s.Ledger.Docked(r.PathValue("id"), req.ShipID)
+	s.describe(span, r.PathValue("id"), res)
+	if err != nil {
+		span.SetAttributes(attribute.String("error.type", err.Error()))
+		api.WriteError(w, statusFor(err), err.Error(), "")
+		return nil, false
+	}
+	return res, true
+}
+
+func (s *Server) refuel(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.docked(w, r)
+	if !ok {
+		return
+	}
+	d := s.Timings.Refuelling.Pick()
+	trace.SpanFromContext(r.Context()).SetAttributes(telemetry.RefuelTime.Float64(d.Seconds()))
+	logbook.Info("fuel", "pumping at bay %s", res.Bay.ID)
+	wait(r.Context(), d)
+	logbook.Info("fuel", "tanks full at bay %s", res.Bay.ID)
+	api.Write(w, http.StatusOK, api.ServiceResponse{Result: "refuelled"})
+}
+
+func (s *Server) customs(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.docked(w, r)
+	if !ok {
+		return
+	}
+	span := trace.SpanFromContext(r.Context())
+	var out api.ServiceResponse
+	err := api.Post(r.Context(), s.Customs, s.CustomsURL, "/inspections", "/inspections", api.InspectionRequest{
+		ClearanceID: res.ClearanceID, StationID: s.Ledger.Station.ID, Ship: res.Ship, Manifest: res.Manifest}, &out)
+	if err != nil {
+		span.SetAttributes(attribute.String("error.type", "customs_unreachable"))
+		slog.ErrorContext(r.Context(), "customs did not answer", "error", err)
+		api.WriteError(w, http.StatusBadGateway, "customs_unreachable", "Customs did not answer")
+		return
+	}
+	span.SetAttributes(telemetry.CustomsResult.String(out.Result), telemetry.CustomsQueueTime.Float64(out.QueuedSeconds))
+	api.Write(w, http.StatusOK, out)
+}
+
+func (s *Server) recordRelease(r Reservation) {
+	name, msg := "expire reservation", "clearance expired"
+	if r.State == StateReclaimed {
+		name, msg = "reclaim bay", "bay reclaimed from a silent ship"
+	}
+	ctx, span := telemetry.Tracer().Start(context.Background(), name,
 		trace.WithNewRoot(), trace.WithLinks(trace.Link{SpanContext: r.Grant}))
 	defer span.End()
 	s.describe(span, r.ClearanceID, &r)
 	span.SetAttributes(telemetry.Remaining.Float64(r.ExpiresAt.Sub(r.FinishedAt).Seconds()))
-	slog.InfoContext(ctx, "clearance expired", "spaceport.clearance.id", r.ClearanceID)
+	slog.InfoContext(ctx, msg, "spaceport.clearance.id", r.ClearanceID)
+	logbook.Warn("bays", "%s, bay %s released", msg, r.Bay.ID)
+}
+
+// Status describes the station for the map.
+func (s *Server) Status() control.Status {
+	st := s.Ledger.Station
+	out := control.Status{ID: st.ID, Role: "station", Name: st.Name, Alliance: st.Alliance}
+	held := map[string]Reservation{}
+	for _, r := range s.Ledger.Occupants() {
+		held[r.Bay.ID] = r
+	}
+	for _, b := range st.Bays {
+		bay := control.BayStatus{ID: b.ID, State: "free"}
+		if r, ok := held[b.ID]; ok {
+			bay.State, bay.Ship = string(r.State), r.Ship.Name
+		}
+		out.Bays = append(out.Bays, bay)
+	}
+	return out
+}
+
+func wait(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
 }
 
 func (s *Server) describe(span trace.Span, id string, r *Reservation) {
@@ -155,7 +292,7 @@ func (s *Server) describe(span trace.Span, id string, r *Reservation) {
 	span.SetAttributes(telemetry.Ship(r.Ship)...)
 	span.SetAttributes(telemetry.Manifest(r.Ship, r.Manifest)...)
 	span.SetAttributes(telemetry.Bay(r.Bay)...)
-	span.SetAttributes(telemetry.AttemptNumber.Int(r.Attempt),
+	span.SetAttributes(telemetry.AttemptNumber.Int(r.Attempt), telemetry.Mayday.Bool(r.Mayday),
 		telemetry.TTL.Float64(s.Ledger.Station.ClearanceTTL.Seconds()))
 }
 
@@ -165,15 +302,18 @@ func finish(w http.ResponseWriter, span trace.Span, key attribute.Key, ok string
 		api.Write(w, http.StatusOK, api.StatusResponse{Status: ok, RemainingSeconds: remaining})
 		return
 	}
-	status := http.StatusConflict
+	span.SetAttributes(key.String(err.Error()))
+	api.WriteError(w, statusFor(err), err.Error(), "")
+}
+
+func statusFor(err error) int {
 	switch {
 	case errors.Is(err, ErrUnknown):
-		status = http.StatusNotFound
-	case errors.Is(err, ErrExpired):
-		status = http.StatusGone
+		return http.StatusNotFound
+	case errors.Is(err, ErrExpired), errors.Is(err, ErrBumped):
+		return http.StatusGone
 	}
-	span.SetAttributes(key.String(err.Error()))
-	api.WriteError(w, status, err.Error(), "")
+	return http.StatusConflict
 }
 
 func badRequest(w http.ResponseWriter, span trace.Span, err error) {

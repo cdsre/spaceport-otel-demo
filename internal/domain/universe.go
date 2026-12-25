@@ -18,8 +18,17 @@ type Range struct {
 type Timings struct {
 	Approach     Range `yaml:"approach"`
 	SlowApproach Range `yaml:"slow_approach"`
-	Docked       Range `yaml:"docked"`
 	Transit      Range `yaml:"transit"`
+	Refuelling   Range `yaml:"refuelling"`
+	Inspection   Range `yaml:"inspection"`
+	Clamping     Range `yaml:"clamping"`
+	SlowClamping Range `yaml:"slow_clamping"`
+	Loiter       Range `yaml:"loiter"`
+	StormDelay   Range `yaml:"storm_delay"`
+	// StormSilence is how long a sender waits before giving up on a lost message.
+	StormSilence time.Duration `yaml:"storm_silence"`
+	// MaxStay frees a bay whose ship never reported leaving.
+	MaxStay time.Duration `yaml:"max_stay"`
 }
 
 type Alliance struct {
@@ -28,10 +37,11 @@ type Alliance struct {
 }
 
 type Universe struct {
-	Timings   Timings    `yaml:"timings"`
-	Alliances []Alliance `yaml:"alliances"`
-	Stations  []Station  `yaml:"stations"`
-	Ships     []Ship     `yaml:"ships"`
+	Inspectors int        `yaml:"inspectors"`
+	Timings    Timings    `yaml:"timings"`
+	Alliances  []Alliance `yaml:"alliances"`
+	Stations   []Station  `yaml:"stations"`
+	Ships      []Ship     `yaml:"ships"`
 }
 
 // LoadUniverse reads the config and multiplies every duration by scale.
@@ -50,7 +60,11 @@ func LoadUniverse(path string, scale float64) (*Universe, error) {
 		return nil, errors.New("time scale must be positive")
 	}
 	mul := func(d *time.Duration) { *d = time.Duration(float64(*d) * scale) }
-	for _, r := range []*Range{&u.Timings.Approach, &u.Timings.SlowApproach, &u.Timings.Docked, &u.Timings.Transit} {
+	t := &u.Timings
+	mul(&t.StormSilence)
+	mul(&t.MaxStay)
+	for _, r := range []*Range{&t.Approach, &t.SlowApproach, &t.Transit, &t.Refuelling, &t.Inspection,
+		&t.Clamping, &t.SlowClamping, &t.Loiter, &t.StormDelay} {
 		mul(&r.Min)
 		mul(&r.Max)
 	}
@@ -61,6 +75,9 @@ func LoadUniverse(path string, scale float64) (*Universe, error) {
 }
 
 func (u *Universe) validate() error {
+	if u.Inspectors < 1 || u.Timings.MaxStay <= u.Timings.Loiter.Max {
+		return errors.New("inspectors must be positive and max_stay longer than loiter")
+	}
 	alliances := map[string]bool{Neutral: true}
 	for _, a := range u.Alliances {
 		alliances[a.ID] = true

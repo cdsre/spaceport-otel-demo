@@ -1,8 +1,18 @@
 timings:
   approach: { min: 5s, max: 12s }
   slow_approach: { min: 25s, max: 35s }
-  docked: { min: 10s, max: 30s }
   transit: { min: 3s, max: 8s }
+  refuelling: { min: 5s, max: 15s }
+  inspection: { min: 4s, max: 12s }
+  clamping: { min: 50ms, max: 200ms }
+  slow_clamping: { min: 2500ms, max: 3500ms }
+  loiter: { min: 90s, max: 150s }
+  storm_delay: { min: 100ms, max: 800ms }
+  storm_silence: 1s
+  max_stay: 6m
+
+# Customs officers shared by every station.
+inspectors: 3
 
 alliances:
   - { id: helion, name: Helion Compact }
@@ -14,6 +24,8 @@ stations:
     kind: port
     alliance: neutral
     url: http://kestrel:8080
+    x: 50
+    y: 46
     clearance_ttl: 20s
     passenger_capacity: 400
     cargo_capacity_t: 1500
@@ -27,6 +39,8 @@ stations:
     kind: station
     alliance: neutral
     url: http://tollgate:8080
+    x: 24
+    y: 72
     clearance_ttl: 20s
     passenger_capacity: 250
     cargo_capacity_t: 900
@@ -39,6 +53,8 @@ stations:
     kind: station
     alliance: helion
     url: http://bastion:8080
+    x: 20
+    y: 24
     clearance_ttl: 20s
     passenger_capacity: 300
     cargo_capacity_t: 1000
@@ -51,6 +67,8 @@ stations:
     kind: port
     alliance: meridian
     url: http://anchorage:8080
+    x: 80
+    y: 26
     clearance_ttl: 20s
     passenger_capacity: 350
     cargo_capacity_t: 1200
@@ -64,6 +82,8 @@ stations:
     kind: station
     alliance: neutral
     url: http://pinhole:8080
+    x: 78
+    y: 76
     clearance_ttl: 10s
     passenger_capacity: 40
     cargo_capacity_t: 100
@@ -85,3 +105,8 @@ ships:
   - { id: test-wren, name: Test Wren, class: courier, alliance: neutral, length_m: 40, dry_mass_t: 95, collar: ring, crew: 3, nav_firmware: 4.1.3, cargo_capacity_t: 40, passenger_capacity: 10, scenario_only: true }
   - { id: test-finch, name: Test Finch, class: courier, alliance: helion, length_m: 42, dry_mass_t: 100, collar: ring, crew: 3, nav_firmware: 4.1.3, cargo_capacity_t: 40, passenger_capacity: 10, scenario_only: true }
   - { id: test-behemoth, name: Test Behemoth, class: bulk-hauler, alliance: neutral, length_m: 300, dry_mass_t: 2400, collar: clamp, crew: 30, nav_firmware: 4.1.3, cargo_capacity_t: 1500, passenger_capacity: 0, scenario_only: true }
+
+  # Flown to order from the map. Each order replaces everything but the id.
+  - { id: charter-1, name: Charter 1, class: courier, alliance: neutral, length_m: 40, dry_mass_t: 95, collar: ring, crew: 3, nav_firmware: 4.1.3, cargo_capacity_t: 40, passenger_capacity: 10, charter: true }
+  - { id: charter-2, name: Charter 2, class: courier, alliance: neutral, length_m: 40, dry_mass_t: 95, collar: ring, crew: 3, nav_firmware: 4.1.3, cargo_capacity_t: 40, passenger_capacity: 10, charter: true }
+  - { id: charter-3, name: Charter 3, class: courier, alliance: neutral, length_m: 40, dry_mass_t: 95, collar: ring, crew: 3, nav_firmware: 4.1.3, cargo_capacity_t: 40, passenger_capacity: 10, charter: true }

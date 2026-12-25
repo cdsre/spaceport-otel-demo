@@ -22,7 +22,11 @@ type Ship struct {
 	CargoCapacityT    float64 `yaml:"cargo_capacity_t" json:"cargo_capacity_t"`
 	PassengerCapacity int     `yaml:"passenger_capacity" json:"passenger_capacity"`
 	ScenarioOnly      bool    `yaml:"scenario_only" json:"-"`
+	Charter           bool    `yaml:"charter" json:"-"` // flown to order from the map
 }
+
+// Autonomous ships plan their own voyages.
+func (s Ship) Autonomous() bool { return !s.ScenarioOnly && !s.Charter }
 
 type Manifest struct {
 	VoyageID    string  `json:"voyage_id"`
@@ -51,6 +55,8 @@ type Station struct {
 	CargoCapacityT    float64       `yaml:"cargo_capacity_t"`
 	Bays              []Bay         `yaml:"bays"`
 	ScenarioOnly      bool          `yaml:"scenario_only"`
+	X                 float64       `yaml:"x"` // map position, 0-100
+	Y                 float64       `yaml:"y"`
 }
 
 // GrossMassT is the mass a bay has to support, allowing 0.1 t per person.

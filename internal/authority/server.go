@@ -2,12 +2,13 @@
 package authority
 
 import (
-	"crypto/rand"
 	"log/slog"
 	"net/http"
+	"regexp"
 
 	"spaceport/internal/api"
 	"spaceport/internal/domain"
+	"spaceport/internal/logbook"
 	"spaceport/internal/telemetry"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -15,6 +16,8 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
+
+var requestID = regexp.MustCompile(`^[A-Za-z0-9]{8,40}$`)
 
 type Server struct {
 	universe  *domain.Universe
@@ -45,10 +48,15 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	req.ClearanceID = "clr-" + rand.Text()[:12]
+	// Derived from the request, so a resend gets the clearance it already has.
+	req.ClearanceID = "clr-" + req.RequestID
+	if !requestID.MatchString(req.RequestID) {
+		fail(http.StatusBadRequest, "invalid_request", "request_id must be 8-40 letters or numbers")
+		return
+	}
 	span.SetAttributes(telemetry.Ship(req.Ship)...)
 	span.SetAttributes(telemetry.Manifest(req.Ship, req.Manifest)...)
-	span.SetAttributes(telemetry.ClearanceID.String(req.ClearanceID), telemetry.AttemptNumber.Int(req.Attempt),
+	span.SetAttributes(telemetry.ClearanceID.String(req.ClearanceID), telemetry.AttemptNumber.Int(req.Attempt), telemetry.Mayday.Bool(req.Mayday),
 		attribute.String("spaceport.station.id", req.StationID))
 	if err := domain.Validate(req.Ship, req.Manifest); err != nil {
 		fail(http.StatusBadRequest, "invalid_request", err.Error())
@@ -64,7 +72,10 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 	alliance := domain.CheckAlliance(req.Ship, st)
 	resp := api.ClearanceResponse{ClearanceID: req.ClearanceID, StationID: st.ID, Decision: api.Denied,
 		DenialReasons: []domain.Reason{domain.ReasonAlliance}}
-	if alliance.Passed {
+	if !alliance.Passed && req.Mayday {
+		span.SetAttributes(telemetry.AllianceOverride.Bool(true))
+	}
+	if alliance.Passed || req.Mayday {
 		resp = api.ClearanceResponse{}
 		if err := api.Post(ctx, s.client, st.URL, "/reservations", "/reservations", req, &resp); err != nil {
 			span.SetStatus(codes.Error, "station did not answer")
@@ -76,7 +87,11 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 	resp.StationURL = st.URL
 	resp.Checks = append([]domain.Check{alliance}, resp.Checks...)
 
-	span.SetAttributes(telemetry.Decision.String(resp.Decision))
+	span.SetAttributes(telemetry.Decision.String(resp.Decision), telemetry.Replayed.Bool(resp.Replayed))
+	if b := resp.Bumped; b != nil {
+		span.SetAttributes(telemetry.BumpedClearance.String(b.ClearanceID), telemetry.BumpedShip.String(b.ShipID))
+	}
+	logbook.Info("clearance", "%s to %s: %s %v", req.Ship.Name, st.Name, resp.Decision, resp.DenialReasons)
 	span.SetAttributes(telemetry.Checks(resp.Checks)...)
 	span.SetAttributes(telemetry.Denial(resp.DenialReasons, resp.Retryable)...)
 	labels := []attribute.KeyValue{attribute.String("spaceport.station.id", st.ID), telemetry.Decision.String(resp.Decision)}
@@ -86,6 +101,10 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(resp.DenialReasons) > 0 {
 		labels = append(labels, telemetry.DenialReason.String(string(resp.DenialReasons[0])))
+	}
+	if resp.Replayed {
+		api.Write(w, http.StatusOK, resp)
+		return
 	}
 	s.decisions.Add(ctx, 1, metric.WithAttributes(labels...))
 	api.Write(w, http.StatusOK, resp)
