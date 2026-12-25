@@ -119,22 +119,22 @@ func TestLandingIsOneWideTraceAcrossThreeServices(t *testing.T) {
 	}
 	for _, s := range []tracetest.SpanStub{dock, auth, grant, land} {
 		want(t, s, map[string]any{
-			"spaceport.voyage.id": "v1", "spaceport.clearance.id": res.Clearance.ClearanceID,
-			"spaceport.ship.nav_firmware": "4.1.3", "spaceport.manifest.cargo.type": "ore",
-			"spaceport.station.id": "pin", "spaceport.bay.id": "P1",
+			"spacedemo.voyage.id": "v1", "spacedemo.clearance.id": res.Clearance.ClearanceID,
+			"spacedemo.ship.nav_firmware": "4.1.3", "spacedemo.manifest.cargo.type": "ore",
+			"spacedemo.station.id": "pin", "spacedemo.bay.id": "P1",
 		})
 		if s.Status.Code == codes.Error {
 			t.Errorf("%s is marked as an error", s.Name)
 		}
 	}
-	want(t, dock, map[string]any{"spaceport.outcome": "landed"})
-	want(t, land, map[string]any{"http.route": "/reservations/{id}/landing", "http.request.method": "POST", "spaceport.landing.result": "landed"})
+	want(t, dock, map[string]any{"spacedemo.docking.status": "landed"})
+	want(t, land, map[string]any{"http.route": "/reservations/{id}/landing", "http.request.method": "POST", "spacedemo.landing.result": "landed"})
 	want(t, client, map[string]any{"url.template": "/reservations/{id}/landing"})
 	for _, s := range []tracetest.SpanStub{auth, grant} {
-		want(t, s, map[string]any{"spaceport.clearance.decision": "granted", "spaceport.check.length.passed": true,
-			"spaceport.check.length.required": 40.0, "spaceport.check.length.limit": 50.0, "spaceport.check.bay.limit": 1.0})
+		want(t, s, map[string]any{"spacedemo.clearance.decision": "granted", "spacedemo.check.length.passed": true,
+			"spacedemo.check.length.required": 40.0, "spacedemo.check.length.limit": 50.0, "spacedemo.check.bay.limit": 1.0})
 	}
-	want(t, grant, map[string]any{"spaceport.station.bays.free": int64(1)})
+	want(t, grant, map[string]any{"spacedemo.station.bays.free": int64(1)})
 }
 
 func TestAllianceDenialNeverReachesTheStation(t *testing.T) {
@@ -144,7 +144,7 @@ func TestAllianceDenialNeverReachesTheStation(t *testing.T) {
 		t.Fatalf("got %+v", res)
 	}
 	dock := w.find(t, "dock", trace.SpanKindInternal)
-	want(t, dock, map[string]any{"spaceport.outcome": "denied", "spaceport.clearance.denial.reason": "alliance_mismatch"})
+	want(t, dock, map[string]any{"spacedemo.docking.status": "denied", "spacedemo.clearance.denial.reason": "alliance_mismatch"})
 	for _, s := range w.spans.GetSpans() {
 		if s.Status.Code == codes.Error {
 			t.Errorf("%s: a denial is not an error", s.Name)
@@ -171,7 +171,7 @@ func TestExpiryIsLinkedToTheGrant(t *testing.T) {
 	if exp.SpanContext.TraceID() == grant.SpanContext.TraceID() {
 		t.Error("expiry should be its own trace")
 	}
-	want(t, exp, map[string]any{"spaceport.voyage.id": "v1", "spaceport.clearance.id": res.Clearance.ClearanceID})
+	want(t, exp, map[string]any{"spacedemo.voyage.id": "v1", "spacedemo.clearance.id": res.Clearance.ClearanceID})
 	if dock := w.find(t, "dock", trace.SpanKindInternal); dock.Status.Code == codes.Error {
 		t.Error("an expired clearance is an outcome, not a fault")
 	}
@@ -191,7 +191,7 @@ func TestWrongBayIsRefused(t *testing.T) {
 		t.Fatalf("got %+v", res)
 	}
 	want(t, w.find(t, "POST /reservations/{id}/landing", trace.SpanKindServer),
-		map[string]any{"spaceport.landing.result": "wrong_bay", "spaceport.bay.requested_id": "P9", "spaceport.bay.id": "P1"})
+		map[string]any{"spacedemo.landing.result": "wrong_bay", "spacedemo.bay.requested_id": "P9", "spacedemo.bay.id": "P1"})
 }
 
 func TestUnreachableStationIsAnError(t *testing.T) {
@@ -302,7 +302,7 @@ func TestLostRepliesDoNotBookTwice(t *testing.T) {
 	if n := len(w.station.Ledger.Occupants()); n != 1 {
 		t.Fatalf("%d bays held", n)
 	}
-	want(t, w.find(t, "dock", trace.SpanKindInternal), map[string]any{"spaceport.comms.resends": int64(3)})
+	want(t, w.find(t, "dock", trace.SpanKindInternal), map[string]any{"spacedemo.comms.resends": int64(3)})
 	resent := map[string]bool{}
 	for _, s := range w.spans.GetSpans() {
 		if s.SpanKind == trace.SpanKindClient && attr(s, "http.request.resend_count") != nil {
@@ -366,9 +366,9 @@ func TestMaydayAndVictimLinkToEachOther(t *testing.T) {
 		t.Error("the two traces should link both ways")
 	}
 	for _, s := range w.spans.GetSpans() {
-		if s.Name == "POST /clearances" && s.SpanKind == trace.SpanKindServer && attr(s, "spaceport.mayday") == true {
-			want(t, s, map[string]any{"spaceport.check.alliance.passed": false, "spaceport.clearance.alliance_override": true,
-				"spaceport.clearance.bumped.ship_id": "victim"})
+		if s.Name == "POST /clearances" && s.SpanKind == trace.SpanKindServer && attr(s, "spacedemo.mayday") == true {
+			want(t, s, map[string]any{"spacedemo.check.alliance.passed": false, "spacedemo.clearance.alliance_override": true,
+				"spacedemo.clearance.bumped.ship_id": "victim"})
 		}
 	}
 }
@@ -379,7 +379,7 @@ func TestTurnaround(t *testing.T) {
 	res := w.pilot.Dock(t.Context(), p)
 	w.pilot.Turnaround(t.Context(), res, p.Manifest)
 	turn := w.find(t, "turnaround", trace.SpanKindInternal)
-	want(t, turn, map[string]any{"spaceport.turnaround.held_up_by": "customs", "spaceport.customs.result": "cleared"})
+	want(t, turn, map[string]any{"spacedemo.turnaround.held_up_by": "customs", "spacedemo.customs.result": "cleared"})
 	inspection := w.find(t, "POST /inspections", trace.SpanKindServer)
 	if inspection.SpanContext.TraceID() != turn.SpanContext.TraceID() {
 		t.Error("the inspection should be in the turnaround trace")
@@ -403,10 +403,10 @@ func TestHiddenCargoShowsOnlyOnTheScales(t *testing.T) {
 	p.HiddenCargo = true
 	w.pilot.Dock(t.Context(), p)
 	land := w.find(t, "POST /reservations/{id}/landing", trace.SpanKindServer)
-	if d, _ := attr(land, "spaceport.bay.mass_discrepancy_t").(float64); d < 10 {
+	if d, _ := attr(land, "spacedemo.bay.mass_discrepancy_t").(float64); d < 10 {
 		t.Errorf("discrepancy %v", d)
 	}
-	if attr(w.find(t, "dock", trace.SpanKindInternal), "spaceport.bay.measured_mass_t") != nil {
+	if attr(w.find(t, "dock", trace.SpanKindInternal), "spacedemo.bay.measured_mass_t") != nil {
 		t.Error("the smuggler's own span should not confess")
 	}
 }
@@ -450,7 +450,7 @@ func TestEveryUnsuccessfulDockExplainsItself(t *testing.T) {
 		w.spans.Reset()
 		w.pilot.Dock(t.Context(), p)
 		dock := w.find(t, "dock", trace.SpanKindInternal)
-		msg, _ := attr(dock, "spaceport.outcome.message").(string)
+		msg, _ := attr(dock, "spacedemo.docking.description").(string)
 		return msg, dock
 	}
 	w := newWorld(t, 50*time.Millisecond)
@@ -460,7 +460,10 @@ func TestEveryUnsuccessfulDockExplainsItself(t *testing.T) {
 	if !strings.HasPrefix(msg, "Arrived 0.1 s after the clearance for bay P1 expired") {
 		t.Errorf("late: %q", msg)
 	}
-	if left, _ := attr(dock, "spaceport.clearance.remaining_s").(float64); left >= 0 {
+	want(t, dock, map[string]any{"spacedemo.docking.status": "expired", "spacedemo.docking.reason": "clearance_expired"})
+	want(t, w.find(t, "POST /reservations/{id}/landing", trace.SpanKindServer),
+		map[string]any{"spacedemo.docking.status": "expired", "spacedemo.docking.reason": "clearance_expired", "spacedemo.docking.description": msg})
+	if left, _ := attr(dock, "spacedemo.clearance.remaining_s").(float64); left >= 0 {
 		t.Errorf("a late dock should show how late: %v", left)
 	}
 	wrong := plan()
@@ -472,7 +475,9 @@ func TestEveryUnsuccessfulDockExplainsItself(t *testing.T) {
 	w.pilot.Ship.LengthM = 90
 	big := plan()
 	big.Manifest.Passengers = 11
-	if msg, _ := message(w, big); msg != "Denied clearance: the ship is 90 m long and the longest bay takes 50 m; there are 11 passengers and room for 10" {
+	msg, dock = message(w, big)
+	want(t, dock, map[string]any{"spacedemo.docking.status": "denied", "spacedemo.docking.reason": "ship_too_long"})
+	if msg != "Denied clearance: the ship is 90 m long and the longest bay takes 50 m; there are 11 passengers and room for 10" {
 		t.Errorf("denied: %q", msg)
 	}
 	w.pilot.Ship.Alliance = "meridian"

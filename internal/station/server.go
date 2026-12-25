@@ -31,17 +31,17 @@ func NewServer(st domain.Station, t domain.Timings) (*Server, error) {
 	s := &Server{Timings: t, Conditions: func() control.Directives { return control.Directives{} }}
 	s.Ledger = NewLedger(st, t.MaxStay, time.Now, s.recordRelease)
 	m := telemetry.Meter()
-	occupied, err := m.Int64ObservableGauge("spaceport.station.bays.occupied", metric.WithUnit("{bay}"),
+	occupied, err := m.Int64ObservableGauge("spacedemo.station.bays.occupied", metric.WithUnit("{bay}"),
 		metric.WithDescription("Bays reserved or in use"))
 	if err != nil {
 		return nil, err
 	}
-	total, err := m.Int64ObservableGauge("spaceport.station.bays.total", metric.WithUnit("{bay}"),
+	total, err := m.Int64ObservableGauge("spacedemo.station.bays.total", metric.WithUnit("{bay}"),
 		metric.WithDescription("Bays at the station"))
 	if err != nil {
 		return nil, err
 	}
-	id := metric.WithAttributes(attribute.String("spaceport.station.id", st.ID))
+	id := metric.WithAttributes(attribute.String("spacedemo.station.id", st.ID))
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		o.ObserveInt64(occupied, int64(len(st.Bays)-len(s.Ledger.Availability().FreeBays)), id)
 		o.ObserveInt64(total, int64(len(st.Bays)), id)
@@ -115,6 +115,7 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 		resp.TTLSeconds, resp.ExpiresAt = st.ClearanceTTL.Seconds(), &res.ExpiresAt
 		span.SetAttributes(telemetry.Bay(res.Bay)...)
 		span.SetAttributes(telemetry.TTL.Float64(resp.TTLSeconds))
+		span.SetAttributes(telemetry.Docking("cleared", "", "Cleared to land at bay "+res.Bay.ID)...)
 		logbook.Info("bays", "bay %s reserved for %s", res.Bay.ID, req.Ship.Name)
 	} else {
 		logbook.Info("bays", "no bay for %s: %v", req.Ship.Name, d.Reasons)
@@ -123,7 +124,7 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 			resp.RetryAfterSeconds = s.Timings.Approach.Min.Seconds()
 		}
 		span.SetAttributes(telemetry.Denial(d.Reasons, d.Retryable)...)
-		span.SetAttributes(telemetry.OutcomeMessage.String(domain.Explain(d.Reasons, d.Checks)))
+		span.SetAttributes(telemetry.Docking("denied", string(d.Reasons[0]), domain.Explain(d.Reasons, d.Checks))...)
 	}
 	span.SetAttributes(telemetry.Decision.String(resp.Decision),
 		telemetry.BaysFree.Int(len(d.Before.FreeBays)),
@@ -155,7 +156,8 @@ func (s *Server) land(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		msg := refusal(err, res, req.BayID, remaining)
-		span.SetAttributes(telemetry.LandingResult.String(err.Error()), telemetry.OutcomeMessage.String(msg))
+		span.SetAttributes(telemetry.LandingResult.String(err.Error()))
+		span.SetAttributes(telemetry.Docking(refusedStatus(err), err.Error(), msg)...)
 		logbook.Warn("bays", "landing refused at bay %s: %v", req.BayID, err)
 		body := api.ErrorResponse{Code: err.Error(), Message: msg}
 		if res != nil {
@@ -173,7 +175,18 @@ func (s *Server) land(w http.ResponseWriter, r *http.Request) {
 		wait(r.Context(), clamp)
 		logbook.Info("bays", "bay %s clamps closed", res.Bay.ID)
 	}
+	span.SetAttributes(telemetry.Docking("landed", "", fmt.Sprintf("Landed at bay %s with %.1f s to spare", res.Bay.ID, remaining))...)
 	finish(w, span, telemetry.LandingResult, "landed", remaining, nil)
+}
+
+func refusedStatus(err error) string {
+	switch {
+	case errors.Is(err, ErrExpired):
+		return "expired"
+	case errors.Is(err, ErrBumped):
+		return "bumped"
+	}
+	return "refused"
 }
 
 // refusal says in one sentence why a ship may not land.
@@ -281,7 +294,11 @@ func (s *Server) recordRelease(r Reservation) {
 	defer span.End()
 	s.describe(span, r.ClearanceID, &r)
 	span.SetAttributes(telemetry.Remaining.Float64(r.ExpiresAt.Sub(r.FinishedAt).Seconds()))
-	slog.InfoContext(ctx, msg, "spaceport.clearance.id", r.ClearanceID)
+	if r.State == StateExpired {
+		span.SetAttributes(telemetry.Docking("expired", ErrExpired.Error(),
+			fmt.Sprintf("%s did not land at bay %s within %.0f s", r.Ship.Name, r.Bay.ID, s.Ledger.Station.ClearanceTTL.Seconds()))...)
+	}
+	slog.InfoContext(ctx, msg, "spacedemo.clearance.id", r.ClearanceID)
 	logbook.Warn("bays", "%s, bay %s released", msg, r.Bay.ID)
 }
 

@@ -27,7 +27,7 @@ type Server struct {
 }
 
 func NewServer(u *domain.Universe, client *http.Client) (*Server, error) {
-	c, err := telemetry.Meter().Int64Counter("spaceport.clearance.decisions",
+	c, err := telemetry.Meter().Int64Counter("spacedemo.clearance.decisions",
 		metric.WithUnit("{clearance}"), metric.WithDescription("Clearance requests decided"))
 	return &Server{universe: u, client: client, decisions: c}, err
 }
@@ -58,7 +58,7 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 	span.SetAttributes(telemetry.Ship(req.Ship)...)
 	span.SetAttributes(telemetry.Manifest(req.Ship, req.Manifest)...)
 	span.SetAttributes(telemetry.ClearanceID.String(req.ClearanceID), telemetry.AttemptNumber.Int(req.Attempt), telemetry.Mayday.Bool(req.Mayday),
-		attribute.String("spaceport.station.id", req.StationID))
+		attribute.String("spacedemo.station.id", req.StationID))
 	if err := domain.Validate(req.Ship, req.Manifest); err != nil {
 		fail(http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -85,7 +85,8 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			span.SetStatus(codes.Error, "station did not answer")
-			slog.ErrorContext(ctx, "station did not answer", "spaceport.station.id", st.ID, "error", err)
+			slog.ErrorContext(ctx, "station did not answer", "spacedemo.station.id", st.ID, "error", err)
+			span.SetAttributes(telemetry.Docking("failed", "station_unreachable", st.Name+" did not answer")...)
 			fail(http.StatusBadGateway, "station_unreachable", st.Name+" did not answer")
 			return
 		}
@@ -100,10 +101,12 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 	logbook.Info("clearance", "%s to %s: %s %v", req.Ship.Name, st.Name, resp.Decision, resp.DenialReasons)
 	span.SetAttributes(telemetry.Checks(resp.Checks)...)
 	span.SetAttributes(telemetry.Denial(resp.DenialReasons, resp.Retryable)...)
-	if resp.Decision == api.Denied {
-		span.SetAttributes(telemetry.OutcomeMessage.String(domain.Explain(resp.DenialReasons, resp.Checks)))
+	if resp.Decision == api.Denied && len(resp.DenialReasons) > 0 {
+		span.SetAttributes(telemetry.Docking("denied", string(resp.DenialReasons[0]), domain.Explain(resp.DenialReasons, resp.Checks))...)
+	} else if resp.Bay != nil {
+		span.SetAttributes(telemetry.Docking("cleared", "", "Cleared to land at bay "+resp.Bay.ID)...)
 	}
-	labels := []attribute.KeyValue{attribute.String("spaceport.station.id", st.ID), telemetry.Decision.String(resp.Decision)}
+	labels := []attribute.KeyValue{attribute.String("spacedemo.station.id", st.ID), telemetry.Decision.String(resp.Decision)}
 	if resp.Bay != nil {
 		span.SetAttributes(telemetry.Bay(*resp.Bay)...)
 		span.SetAttributes(telemetry.TTL.Float64(resp.TTLSeconds))

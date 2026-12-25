@@ -53,7 +53,7 @@ failures=0
 check() {
   if query "$2"; then say "ok    $1"; else say "FAIL  $1"; failures=$((failures + 1)); fi
 }
-dock() { echo "[.[] | select(.name == \"dock\" and .instance == \"$1\" and .a[\"spaceport.outcome\"] == \"$2\")]"; }
+dock() { echo "[.[] | select(.name == \"dock\" and .instance == \"$1\" and .a[\"spacedemo.docking.status\"] == \"$2\")]"; }
 fleet='[.[] | select(.instance | test("^(test|charter)-") | not)]'
 
 "${dc[@]}" --progress quiet --profile fleet up -d --wait

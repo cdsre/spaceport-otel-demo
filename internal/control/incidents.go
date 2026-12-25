@@ -30,7 +30,7 @@ var incidents = map[string]incident{
 		targets:  []string{"copper-heron", "quiet-meridian", "morning-lark", "salt-comet"},
 		apply:    func(target, id string, d *Directives) { d.HiddenCargo = d.HiddenCargo || id == target },
 		answer: func(target string) string {
-			return fmt.Sprintf("%s is a smuggler. It weighs 15-30%% more on landing than its manifest says.\nLook at spaceport.bay.mass_discrepancy_t on the station's landing spans, by ship.", target)
+			return fmt.Sprintf("%s is a smuggler. It weighs 15-30%% more on landing than its manifest says.\nLook at spacedemo.bay.mass_discrepancy_t on the station's landing spans, by ship.", target)
 		},
 	},
 	"2": {
@@ -43,7 +43,7 @@ var incidents = map[string]incident{
 			}
 		},
 		answer: func(target string) string {
-			return fmt.Sprintf("Bay %s at %s has worn clamps. They struggle only with ships heavier than about %.0f t.\nLook at spaceport.bay.clamp.duration_s against bay and measured mass.", target, SlowBayStation, SlowBayAboveT)
+			return fmt.Sprintf("Bay %s at %s has worn clamps. They struggle only with ships heavier than about %.0f t.\nLook at spacedemo.bay.clamp.duration_s against bay and measured mass.", target, SlowBayStation, SlowBayAboveT)
 		},
 	},
 	"3": {
@@ -56,7 +56,7 @@ var incidents = map[string]incident{
 			}
 		},
 		answer: func(target string) string {
-			return fmt.Sprintf("%s keeps returning to %s and overstaying in its largest bay. The ships being denied did nothing wrong.\nLook at spaceport.station.longest_stay.* on the denied reservation spans.", target, LoiterStation)
+			return fmt.Sprintf("%s keeps returning to %s and overstaying in its largest bay. The ships being denied did nothing wrong.\nLook at spacedemo.station.longest_stay.* on the denied reservation spans.", target, LoiterStation)
 		},
 	},
 }

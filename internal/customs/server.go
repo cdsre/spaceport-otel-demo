@@ -42,8 +42,8 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 	span.SetAttributes(telemetry.Ship(req.Ship)...)
 	span.SetAttributes(telemetry.Manifest(req.Ship, req.Manifest)...)
 	span.SetAttributes(telemetry.ClearanceID.String(req.ClearanceID),
-		attribute.String("spaceport.station.id", req.StationID),
-		attribute.Int("spaceport.customs.inspectors", cap(s.inspectors)),
+		attribute.String("spacedemo.station.id", req.StationID),
+		attribute.Int("spacedemo.customs.inspectors", cap(s.inspectors)),
 		telemetry.CustomsQueueAhead.Int64(s.waiting.Load()))
 
 	arrived := time.Now()

@@ -40,11 +40,11 @@ Give it five minutes. Which ship lost its clearance? What was it carrying? What 
 
 ### 2. Try it with wide spans
 
-1. Find `dock` spans where `spaceport.outcome` is `expired`.
+1. Find `dock` spans where `spacedemo.docking.status` is `expired`.
 2. Compare them with `dock` spans where it is `landed`. What differs in the approach?
 3. Which attributes do the expired ones share? Look for landed ships that have some of them.
 
-In Aspire, filter traces by attribute and compare a few by hand. In Honeycomb, query `name = dock`, group by `spaceport.outcome`, and run BubbleUp on the expired ones.
+In Aspire, filter traces by attribute and compare a few by hand. In Honeycomb, query `name = dock`, group by `spacedemo.docking.status`, and run BubbleUp on the expired ones.
 
 <details>
 <summary>Answer</summary>
@@ -88,7 +88,7 @@ To let a room full of people use the map, set `MAP_BIND=0.0.0.0` in `.env` and r
 
 `task weather:storm` delays every message ships send and loses about 30% of the messages or their replies. `task weather:clear` ends it.
 
-Ships resend when no reply comes. Sometimes the station had already acted and only the reply was lost, so stations recognise repeats instead of booking a second bay. Look for `http.request.resend_count` on client spans and `spaceport.request.replayed` on server spans.
+Ships resend when no reply comes. Sometimes the station had already acted and only the reply was lost, so stations recognise repeats instead of booking a second bay. Look for `http.request.resend_count` on client spans and `spacedemo.request.replayed` on server spans.
 
 ## Scenarios
 
@@ -122,10 +122,11 @@ Only the station knows the state of a clearance once it is granted. The authorit
 
 ## Reading the telemetry
 
-- **One span per operation, with everything on it.** The ship, manifest, station, bay, decision and every check are attributes of the request span, under `spaceport.*`.
-- **Every attempt explains itself.** `spaceport.outcome.message` on the `dock` span says what happened in one sentence, such as "Arrived 11.8 s after the clearance for bay H2 expired". When a ship is turned away, the same sentence is logged on the trace.
-- **Every check is recorded, pass or fail:** `spaceport.check.<name>.passed`, `.required` and `.limit`.
-- **Denied is not broken.** Denials and expiries are outcomes in `spaceport.outcome`. Error status is for faults. The one exception is an HTTP client span that receives a 4xx, which OpenTelemetry conventions mark as an error.
+- **One span per operation, with everything on it.** The ship, manifest, station, bay, decision and every check are attributes of the request span, under `spacedemo.*`.
+- **Start with `spacedemo.docking.*`.** On `dock` spans, and on the authority and station spans that made the decision, `status` says what happened (`landed`, `denied`, `expired`), `reason` is a code to group by (`station_full`, `clearance_expired`) and `description` is a sentence, such as "Arrived 11.8 s after the clearance for bay H2 expired". When a ship is turned away, the sentence is also logged on the trace.
+- **Everything of ours is under `spacedemo.*`.** Any other attribute follows the OpenTelemetry conventions.
+- **Every check is recorded, pass or fail:** `spacedemo.check.<name>.passed`, `.required` and `.limit`.
+- **Denied is not broken.** Denials and expiries are outcomes in `spacedemo.docking.status`. Error status is for faults. The one exception is an HTTP client span that receives a 4xx, which OpenTelemetry conventions mark as an error.
 - **Links join separate traces:** retries to the previous attempt, turnarounds and departures to the docking, expiries to the grant, and maydays to the ship they displaced.
 - `service.name` is the role (`ship`, `station`, `port-authority`, `customs`). `service.instance.id` says which one.
 - **Traffic control is not instrumented.** It is stage machinery that runs the map and the mysteries. Ships keep flying without it.
