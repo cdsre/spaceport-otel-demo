@@ -1,0 +1,15 @@
+# Merged over config.yaml. Lists replace rather than append, so Aspire is repeated.
+exporters:
+  otlp_http/honeycomb:
+    endpoint: ${env:HONEYCOMB_ENDPOINT}
+    headers:
+      x-honeycomb-team: ${env:HONEYCOMB_API_KEY}
+
+service:
+  pipelines:
+    traces:
+      exporters: [otlp_grpc/aspire, otlp_http/honeycomb]
+    metrics:
+      exporters: [otlp_grpc/aspire, otlp_http/honeycomb]
+    logs:
+      exporters: [otlp_grpc/aspire, otlp_http/honeycomb]

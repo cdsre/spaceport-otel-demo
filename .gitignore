@@ -1,0 +1,4 @@
+.env.local
+.e2e/
+.idea/
+docs/superpowers/

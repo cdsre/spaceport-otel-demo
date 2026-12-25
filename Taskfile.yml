@@ -1,0 +1,100 @@
+version: "3"
+
+dotenv: [".env.local", ".env"]
+
+vars:
+  VERSION:
+    sh: git describe --always --dirty 2>/dev/null || echo dev
+
+tasks:
+  default:
+    desc: List tasks
+    silent: true
+    cmds: [task --list]
+
+  build:
+    desc: Build the container image
+    cmds:
+      - docker build -q --build-arg VERSION={{.VERSION}} -t spaceport:local .
+
+  test:
+    desc: Run the Go tests with the race detector
+    cmds: [go test -race ./...]
+
+  lint:
+    desc: Check formatting, vet the code and validate the compose files
+    cmds:
+      - test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - go vet ./...
+      - docker compose --profile fleet --profile scenario config -q
+      - HONEYCOMB_API_KEY=check docker compose -f compose.yaml -f compose.honeycomb.yaml config -q
+      - >-
+        docker run --rm -v "{{.ROOT_DIR}}/otel-collector:/c:ro" -e HONEYCOMB_API_KEY=check -e HONEYCOMB_ENDPOINT=https://example.invalid
+        {{.OTEL_COLLECTOR_IMAGE}} validate --config=/c/config.yaml --config=/c/honeycomb.yaml
+
+  check:
+    desc: Build, lint and test
+    deps: [build, lint, test]
+
+  e2e:
+    desc: Run the fleet and every scenario in isolation, then check the telemetry
+    deps: [build]
+    cmds: [scripts/e2e.sh]
+
+  up:
+    desc: Start the stations, the fleet, the collector and Aspire
+    deps: [build]
+    cmds:
+      - docker compose --profile fleet up -d --wait
+      - echo "Aspire dashboard -> http://localhost:{{.ASPIRE_UI_PORT}}"
+
+  up:honeycomb:
+    desc: Like up, and also send telemetry to Honeycomb (needs .env.local)
+    deps: [build]
+    cmds:
+      - docker compose -f compose.yaml -f compose.honeycomb.yaml --profile fleet up -d --wait
+      - echo "Aspire dashboard -> http://localhost:{{.ASPIRE_UI_PORT}}"
+
+  down:
+    desc: Stop and remove everything
+    cmds: [docker compose --profile fleet --profile scenario down --remove-orphans]
+
+  restart:
+    desc: Recreate the stack, which also clears Aspire's data
+    cmds:
+      - task: down
+      - task: up
+
+  ps:
+    desc: Show running containers
+    cmds: [docker compose --profile fleet ps]
+
+  logs:
+    desc: "Follow logs, optionally for some services (task logs -- pinhole)"
+    cmds: ["docker compose --profile fleet logs -f {{.CLI_ARGS}}"]
+
+  open:
+    desc: Open the Aspire dashboard
+    cmds: ["open http://localhost:{{.ASPIRE_UI_PORT}}"]
+
+  scenario:landed:
+    desc: A courier gets clearance and lands
+    cmds: [scripts/scenario.sh landed]
+  scenario:alliance:
+    desc: A Helion ship is turned away from a Meridian port
+    cmds: [scripts/scenario.sh alliance]
+  scenario:oversize:
+    desc: A bulk hauler fails several capacity checks at once
+    cmds: [scripts/scenario.sh oversize]
+  scenario:full:
+    desc: Two ships want the same single bay
+    cmds: [scripts/scenario.sh full]
+  scenario:expired:
+    desc: A ship dawdles and loses its clearance
+    cmds: [scripts/scenario.sh expired]
+  scenario:wrong-bay:
+    desc: A ship tries to land at a bay it was not assigned
+    cmds: [scripts/scenario.sh wrong-bay]
+  scenario:station-down:
+    desc: The station goes dark, producing a real error
+    cmds: [scripts/scenario.sh station-down]

@@ -1,0 +1,5 @@
+services:
+  otel-collector:
+    command: ["--config=/etc/otelcol/config.yaml", "--config=/etc/otelcol/e2e.yaml"]
+    volumes:
+      - ./.e2e:/out

@@ -1,0 +1,107 @@
+name: spaceport
+
+x-app: &app
+  image: spaceport:local
+  environment: &env
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${SPACEPORT_ENVIRONMENT}
+    OTEL_BSP_SCHEDULE_DELAY: "1000"
+    OTEL_BLRP_SCHEDULE_DELAY: "1000"
+    OTEL_METRIC_EXPORT_INTERVAL: "10000"
+    SPACEPORT_TIME_SCALE: ${SPACEPORT_TIME_SCALE}
+  volumes:
+    - ./config/universe.yaml:/etc/spaceport/universe.yaml:ro
+  depends_on:
+    otel-collector: { condition: service_started }
+
+x-server: &server
+  <<: *app
+  healthcheck:
+    test: ["CMD", "/spaceport", "healthcheck"]
+    interval: 2s
+    timeout: 3s
+    retries: 15
+
+x-ship: &ship
+  <<: *app
+  profiles: ["fleet"]
+  depends_on:
+    port-authority: { condition: service_healthy }
+    kestrel: { condition: service_healthy }
+    tollgate: { condition: service_healthy }
+    bastion: { condition: service_healthy }
+    anchorage: { condition: service_healthy }
+
+services:
+  aspire-dashboard:
+    image: ${ASPIRE_DASHBOARD_IMAGE}
+    environment:
+      # Local demo only: no UI login and no OTLP API key.
+      DASHBOARD__FRONTEND__AUTHMODE: Unsecured
+      DASHBOARD__OTLP__AUTHMODE: Unsecured
+    ports:
+      - "127.0.0.1:${ASPIRE_UI_PORT}:18888"
+
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector:/etc/otelcol:ro
+    depends_on: [aspire-dashboard]
+
+  port-authority:
+    <<: *server
+    command: ["authority"]
+    ports:
+      - "127.0.0.1:${AUTHORITY_PORT}:8080"
+
+  # Stations
+  kestrel:
+    <<: *server
+    command: ["station", "-id", "kestrel"]
+  tollgate:
+    <<: *server
+    command: ["station", "-id", "tollgate"]
+  bastion:
+    <<: *server
+    command: ["station", "-id", "bastion"]
+  anchorage:
+    <<: *server
+    command: ["station", "-id", "anchorage"]
+  pinhole:
+    <<: *server
+    command: ["station", "-id", "pinhole"]
+    ports:
+      - "127.0.0.1:${PINHOLE_PORT}:8080"
+
+  # Ships
+  morning-lark:
+    <<: *ship
+    command: ["ship", "-id", "morning-lark"]
+  copper-heron:
+    <<: *ship
+    command: ["ship", "-id", "copper-heron"]
+  long-haul-annie:
+    <<: *ship
+    command: ["ship", "-id", "long-haul-annie"]
+  solar-verdict:
+    <<: *ship
+    command: ["ship", "-id", "solar-verdict"]
+  ember-crown:
+    <<: *ship
+    command: ["ship", "-id", "ember-crown"]
+  tidewalker:
+    <<: *ship
+    command: ["ship", "-id", "tidewalker"]
+  quiet-meridian:
+    <<: *ship
+    command: ["ship", "-id", "quiet-meridian"]
+  salt-comet:
+    <<: *ship
+    command: ["ship", "-id", "salt-comet"]
+
+  # One-shot ships, started by `task scenario:*`.
+  scenario-ship:
+    <<: *app
+    profiles: ["scenario"]
+    depends_on: []

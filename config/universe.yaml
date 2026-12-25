@@ -1,0 +1,87 @@
+timings:
+  approach: { min: 5s, max: 12s }
+  slow_approach: { min: 25s, max: 35s }
+  docked: { min: 10s, max: 30s }
+  transit: { min: 3s, max: 8s }
+
+alliances:
+  - { id: helion, name: Helion Compact }
+  - { id: meridian, name: Meridian League }
+
+stations:
+  - id: kestrel
+    name: Freeport Kestrel
+    kind: port
+    alliance: neutral
+    url: http://kestrel:8080
+    clearance_ttl: 20s
+    passenger_capacity: 400
+    cargo_capacity_t: 1500
+    bays:
+      - { id: K1, max_length_m: 60, max_mass_t: 400, collars: [universal, ring], hazmat_rating: 1 }
+      - { id: K2, max_length_m: 120, max_mass_t: 1200, collars: [universal, ring], hazmat_rating: 3 }
+      - { id: K3, max_length_m: 260, max_mass_t: 3500, collars: [universal, clamp], hazmat_rating: 3 }
+
+  - id: tollgate
+    name: Tollgate Station
+    kind: station
+    alliance: neutral
+    url: http://tollgate:8080
+    clearance_ttl: 20s
+    passenger_capacity: 250
+    cargo_capacity_t: 900
+    bays:
+      - { id: T1, max_length_m: 80, max_mass_t: 600, collars: [universal, ring], hazmat_rating: 2 }
+      - { id: T2, max_length_m: 150, max_mass_t: 1500, collars: [universal, clamp], hazmat_rating: 2 }
+
+  - id: bastion
+    name: Helion Bastion
+    kind: station
+    alliance: helion
+    url: http://bastion:8080
+    clearance_ttl: 20s
+    passenger_capacity: 300
+    cargo_capacity_t: 1000
+    bays:
+      - { id: H1, max_length_m: 100, max_mass_t: 900, collars: [universal, ring], hazmat_rating: 3 }
+      - { id: H2, max_length_m: 180, max_mass_t: 2000, collars: [universal, clamp], hazmat_rating: 3 }
+
+  - id: anchorage
+    name: Meridian Anchorage
+    kind: port
+    alliance: meridian
+    url: http://anchorage:8080
+    clearance_ttl: 20s
+    passenger_capacity: 350
+    cargo_capacity_t: 1200
+    bays:
+      - { id: M1, max_length_m: 90, max_mass_t: 800, collars: [universal, ring], hazmat_rating: 2 }
+      - { id: M2, max_length_m: 200, max_mass_t: 2500, collars: [universal, clamp], hazmat_rating: 3 }
+
+  # Autonomous ships never pick this station, so scenarios are repeatable.
+  - id: pinhole
+    name: Pinhole Outpost
+    kind: station
+    alliance: neutral
+    url: http://pinhole:8080
+    clearance_ttl: 10s
+    passenger_capacity: 40
+    cargo_capacity_t: 100
+    scenario_only: true
+    bays:
+      - { id: P1, max_length_m: 70, max_mass_t: 400, collars: [universal, ring], hazmat_rating: 1 }
+
+ships:
+  - { id: morning-lark, name: Morning Lark, class: courier, alliance: neutral, length_m: 38, dry_mass_t: 90, collar: ring, crew: 4, nav_firmware: 4.0.9, cargo_capacity_t: 40, passenger_capacity: 6 }
+  - { id: copper-heron, name: Copper Heron, class: freighter, alliance: neutral, length_m: 110, dry_mass_t: 480, collar: universal, crew: 14, nav_firmware: 4.2.0, cargo_capacity_t: 420, passenger_capacity: 8 }
+  - { id: long-haul-annie, name: Long Haul Annie, class: bulk-hauler, alliance: neutral, length_m: 240, dry_mass_t: 1600, collar: clamp, crew: 22, nav_firmware: 4.1.3, cargo_capacity_t: 900, passenger_capacity: 0 }
+  - { id: solar-verdict, name: Solar Verdict, class: frigate, alliance: helion, length_m: 95, dry_mass_t: 520, collar: ring, crew: 60, nav_firmware: 4.1.3, cargo_capacity_t: 80, passenger_capacity: 20 }
+  - { id: ember-crown, name: Ember Crown, class: freighter, alliance: helion, length_m: 130, dry_mass_t: 620, collar: universal, crew: 18, nav_firmware: 4.2.0, cargo_capacity_t: 500, passenger_capacity: 10 }
+  - { id: tidewalker, name: Tidewalker, class: liner, alliance: meridian, length_m: 170, dry_mass_t: 1100, collar: clamp, crew: 80, nav_firmware: 4.1.3, cargo_capacity_t: 60, passenger_capacity: 220 }
+  - { id: quiet-meridian, name: Quiet Meridian, class: freighter, alliance: meridian, length_m: 85, dry_mass_t: 350, collar: universal, crew: 12, nav_firmware: 4.1.3, cargo_capacity_t: 300, passenger_capacity: 12 }
+  - { id: salt-comet, name: Salt Comet, class: courier, alliance: meridian, length_m: 45, dry_mass_t: 110, collar: ring, crew: 5, nav_firmware: 4.2.0, cargo_capacity_t: 50, passenger_capacity: 8 }
+
+  # Used by `task scenario:*`.
+  - { id: test-wren, name: Test Wren, class: courier, alliance: neutral, length_m: 40, dry_mass_t: 95, collar: ring, crew: 3, nav_firmware: 4.1.3, cargo_capacity_t: 40, passenger_capacity: 10, scenario_only: true }
+  - { id: test-finch, name: Test Finch, class: courier, alliance: helion, length_m: 42, dry_mass_t: 100, collar: ring, crew: 3, nav_firmware: 4.1.3, cargo_capacity_t: 40, passenger_capacity: 10, scenario_only: true }
+  - { id: test-behemoth, name: Test Behemoth, class: bulk-hauler, alliance: neutral, length_m: 300, dry_mass_t: 2400, collar: clamp, crew: 30, nav_firmware: 4.1.3, cargo_capacity_t: 1500, passenger_capacity: 0, scenario_only: true }

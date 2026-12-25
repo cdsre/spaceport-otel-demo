@@ -1,0 +1,14 @@
+# Merged over config.yaml by scripts/e2e.sh.
+exporters:
+  file:
+    path: /out/telemetry.jsonl
+    flush_interval: 500ms
+
+service:
+  pipelines:
+    traces:
+      exporters: [otlp_grpc/aspire, file]
+    metrics:
+      exporters: [otlp_grpc/aspire, file]
+    logs:
+      exporters: [otlp_grpc/aspire, file]

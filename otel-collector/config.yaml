@@ -1,0 +1,37 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+exporters:
+  otlp_grpc/aspire:
+    endpoint: aspire-dashboard:18889
+    tls:
+      insecure: true
+    sending_queue:
+      enabled: true
+      sizer: items
+      queue_size: 10000
+      batch:
+        min_size: 1000
+        flush_timeout: 200ms
+        max_size: 2000
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+# No sampling: every trace in the demo should be findable.
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [otlp_grpc/aspire]
+    metrics:
+      receivers: [otlp]
+      exporters: [otlp_grpc/aspire]
+    logs:
+      receivers: [otlp]
+      exporters: [otlp_grpc/aspire]
