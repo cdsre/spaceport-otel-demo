@@ -126,6 +126,7 @@ Only the station knows the state of a clearance once it is granted. The authorit
 - **Start with `spacedemo.docking.*`.** On `dock` spans, and on the authority and station spans that made the decision, `status` says what happened (`landed`, `denied`, `expired`), `reason` is a code to group by (`station_full`, `clearance_expired`) and `description` is a sentence, such as "Arrived 11.8 s after the clearance for bay H2 expired". When a ship is turned away, the sentence is also logged on the trace.
 - **Everything of ours is under `spacedemo.*`.** Any other attribute follows the OpenTelemetry conventions.
 - **Every check is recorded, pass or fail:** `spacedemo.check.<name>.passed`, `.required` and `.limit`.
+- **Refusals use HTTP status codes.** `403` is the wrong alliance, `409` is a station that cannot take the ship or a landing at the wrong bay, and `410` is a clearance that has expired or been bumped. The HTTP client span that receives one is an error with the reason as its message.
 - **A ship that does not land is an error, with the reason as its status message.** The authority and station spans that turned it away are not errors, because saying no is their job. They are errors only when something is broken.
 - **Links join separate traces:** retries to the previous attempt, turnarounds and departures to the docking, expiries to the grant, and maydays to the ship they displaced.
 - `service.name` is the role (`ship`, `station`, `port-authority`, `customs`). `service.instance.id` says which one.

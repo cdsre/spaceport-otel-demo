@@ -131,6 +131,10 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 		telemetry.PassengersLeft.Int(d.Before.PassengersLeft),
 		telemetry.CargoLeft.Float64(d.Before.CargoLeftT))
 	span.SetAttributes(telemetry.Checks(d.Checks)...)
+	if resp.Decision == api.Denied {
+		api.WriteDenial(w, resp)
+		return
+	}
 	api.Write(w, http.StatusOK, resp)
 }
 

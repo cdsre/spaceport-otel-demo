@@ -35,7 +35,9 @@ type ClearanceRequest struct {
 	Manifest    domain.Manifest `json:"manifest"`
 }
 
+// ClearanceResponse is sent with 200 when granted. A denial is a 403 or 409 and also fills in the error fields.
 type ClearanceResponse struct {
+	ErrorResponse
 	ClearanceID       string          `json:"clearance_id"`
 	StationID         string          `json:"station_id"`
 	StationURL        string          `json:"station_url,omitempty"`
@@ -91,7 +93,7 @@ type BaysResponse struct {
 }
 
 type ErrorResponse struct {
-	Code    string `json:"error"`
+	Code    string `json:"error,omitempty"`
 	Message string `json:"message,omitempty"`
 	Docking string `json:"docking_status,omitempty"` // what this means for the ship
 	// RemainingSeconds is set when a landing is refused, and is negative for a late ship.
@@ -210,7 +212,27 @@ func PostRetry(ctx context.Context, c *http.Client, base, template, path string,
 	}
 }
 
+// WriteDenial replies 403 for an alliance mismatch and 409 when the station cannot take the ship.
+func WriteDenial(w http.ResponseWriter, resp ClearanceResponse) {
+	resp.Docking, resp.Message = Denied, domain.Explain(resp.DenialReasons, resp.Checks)
+	status := http.StatusConflict
+	if len(resp.DenialReasons) > 0 {
+		resp.Code = string(resp.DenialReasons[0])
+		if resp.DenialReasons[0] == domain.ReasonAlliance {
+			status = http.StatusForbidden
+		}
+	}
+	Write(w, status, resp)
+}
+
+// WasDenied reports whether err is a denial, in which case resp holds the details.
+func WasDenied(err error, resp ClearanceResponse) bool {
+	var se *StatusError
+	return errors.As(err, &se) && resp.Decision == Denied
+}
+
 // Post sends JSON to base+path. template is the low-cardinality form of path.
+// An error reply is returned as a StatusError and also decoded into the result.
 func Post(ctx context.Context, c *http.Client, base, template, path string, body, into any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -234,6 +256,7 @@ func Post(ctx context.Context, c *http.Client, base, template, path string, body
 	if resp.StatusCode/100 != 2 {
 		se := &StatusError{Status: resp.StatusCode}
 		_ = json.Unmarshal(data, &se.ErrorResponse)
+		_ = json.Unmarshal(data, into)
 		return se
 	}
 	return json.Unmarshal(data, into)

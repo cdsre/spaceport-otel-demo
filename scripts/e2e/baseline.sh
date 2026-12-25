@@ -43,6 +43,10 @@ check "docks are errors that say why, unless the ship landed" \
   'all(.[] | select(.name == "dock"); if .a["spacedemo.docking.status"] == "landed" then .status != 2 else .status == 2 and .message == .a["spacedemo.docking.description"] end)'
 check "refused landings say why on the HTTP client span" \
   '[.[] | select(.kind == 3 and .a["http.response.status_code"] == "410")] | length > 0 and all(.message | startswith("Arrived"))'
+check "denials are 403 or 409, and say why on the HTTP client span" \
+  '[.[] | select(.kind == 3 and .a["spacedemo.docking.status"] == "denied")] | length > 0 and all(.status == 2 and (.message | startswith("Denied clearance")) and .a["http.response.status_code"] == (if .a["spacedemo.docking.reason"] == "alliance_mismatch" then "403" else "409" end))'
+check "no denied request returns 200" \
+  '[.[] | select(.a["spacedemo.docking.status"] == "denied" and .a["http.response.status_code"] == "200")] == []'
 check "saying no is not an error for the authority or station" \
   '[.[] | select(.kind == 2 and .status == 2 and .a["spacedemo.docking.status"] == "denied")] == []'
 check "departures and turnarounds link to a dock" \

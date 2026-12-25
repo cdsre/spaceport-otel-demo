@@ -147,7 +147,7 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 	n, err := api.PostRetry(ctx, p.Client, p.AuthorityURL, "/clearances", "/clearances", api.ClearanceRequest{
 		RequestID: crand.Text(), StationID: plan.StationID, Attempt: plan.Attempt, Ship: p.Ship, Manifest: plan.Manifest, Mayday: plan.Mayday}, clr)
 	resends += n
-	if err != nil {
+	if err != nil && !api.WasDenied(err, *clr) {
 		return fail(errorType(err), err)
 	}
 	span.SetAttributes(telemetry.ClearanceID.String(clr.ClearanceID), telemetry.Decision.String(clr.Decision))

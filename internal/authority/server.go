@@ -78,7 +78,7 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 	}
 	if alliance.Passed || req.Mayday {
 		resp = api.ClearanceResponse{}
-		if err := api.Post(ctx, s.client, st.URL, "/reservations", "/reservations", req, &resp); err != nil {
+		if err := api.Post(ctx, s.client, st.URL, "/reservations", "/reservations", req, &resp); err != nil && !api.WasDenied(err, resp) {
 			var answered *api.StatusError
 			if errors.As(err, &answered) {
 				fail(answered.Status, answered.Code, answered.Message)
@@ -121,5 +121,9 @@ func (s *Server) clear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.decisions.Add(ctx, 1, metric.WithAttributes(labels...))
+	if resp.Decision == api.Denied {
+		api.WriteDenial(w, resp)
+		return
+	}
 	api.Write(w, http.StatusOK, resp)
 }

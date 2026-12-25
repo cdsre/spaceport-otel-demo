@@ -146,7 +146,7 @@ func TestAllianceDenialNeverReachesTheStation(t *testing.T) {
 	dock := w.find(t, "dock", trace.SpanKindInternal)
 	want(t, dock, map[string]any{"spacedemo.docking.status": "denied", "spacedemo.clearance.denial.reason": "alliance_mismatch"})
 	for _, s := range w.spans.GetSpans() {
-		if s.Name != "dock" && s.Status.Code == codes.Error {
+		if s.SpanKind == trace.SpanKindServer && s.Status.Code == codes.Error {
 			t.Errorf("%s: saying no is not an error", s.Name)
 		}
 		if s.Name == "POST /reservations" {
@@ -489,4 +489,37 @@ func TestEveryUnsuccessfulDockExplainsItself(t *testing.T) {
 	if msg, _ := message(w, plan()); msg != "Denied clearance: this station only accepts helion ships and this ship is meridian" {
 		t.Errorf("alliance: %q", msg)
 	}
+}
+
+func TestDenialStatusCodes(t *testing.T) {
+	w := newWorld(t, time.Minute)
+	check := func(name string, status int64, reason string, retryable bool, spans ...string) {
+		t.Helper()
+		w.spans.Reset()
+		res := w.pilot.Dock(t.Context(), plan())
+		if res.Outcome != OutcomeDenied || res.Retryable != retryable {
+			t.Fatalf("%s: %+v", name, res)
+		}
+		for _, span := range spans {
+			client := w.find(t, span, trace.SpanKindClient)
+			want(t, client, map[string]any{"http.response.status_code": status, "spacedemo.docking.status": "denied", "spacedemo.docking.reason": reason})
+			if client.Status.Code != codes.Error || !strings.HasPrefix(client.Status.Description, "Denied clearance: ") {
+				t.Errorf("%s: %s status %+v", name, span, client.Status)
+			}
+			server := w.find(t, span, trace.SpanKindServer)
+			want(t, server, map[string]any{"http.response.status_code": status})
+			if server.Status.Code == codes.Error {
+				t.Errorf("%s: saying no is not an error for %s", name, span)
+			}
+		}
+	}
+	first := w.pilot.Dock(t.Context(), plan())
+	if first.Outcome != OutcomeLanded {
+		t.Fatal(first.Outcome)
+	}
+	check("full", http.StatusConflict, "station_full", true, "POST /clearances", "POST /reservations")
+	w.pilot.Ship.LengthM = 90
+	check("too long", http.StatusConflict, "ship_too_long", false, "POST /clearances", "POST /reservations")
+	w.pilot.Ship.Alliance = "meridian"
+	check("alliance", http.StatusForbidden, "alliance_mismatch", false, "POST /clearances")
 }
