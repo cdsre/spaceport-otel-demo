@@ -4,9 +4,10 @@ A demo that shows why wide spans beat scattered logs. Ships ask a Port Authority
 
 ```
 ship ──POST /clearances──▶ port-authority ──POST /reservations──▶ station
-ship ──POST /reservations/{id}/landing, /departure──────────────▶ station
+ship ──POST /reservations/{id}/landing, /refuelling, /customs, /departure──▶ station
+station ──POST /inspections──▶ customs
 
-all ──OTLP──▶ otel-collector ──▶ Aspire   (and Honeycomb, if you opt in)
+all of the above ──OTLP──▶ otel-collector ──▶ Aspire   (and Honeycomb, if you opt in)
 ```
 
 ## Quick start
@@ -15,48 +16,29 @@ You need Docker with Compose v2, [Task](https://taskfile.dev), `jq` and `curl`. 
 
 ```bash
 task up      # build and start everything
+task map     # live traffic map at http://localhost:28082
 task open    # Aspire at http://localhost:28888
 task down
 ```
 
 Eight ships start flying on their own. Run `task` to list everything else.
 
-## The rules
+## The story: missed landings
 
-- **Neutral** stations accept any ship. **Alliance** stations accept only their own members.
-- The authority checks alliances. The station checks length, mass, docking collar, hazmat rating, passengers and cargo, then reserves the smallest free bay that fits.
-- A clearance lasts 20 seconds. After that the bay is released and a late ship is refused.
-- Ships retry up to 3 times when a station is full or their clearance expired. Otherwise they go elsewhere.
+Some ships keep losing their clearance. Station staff blame careless pilots. Leave the fleet running for about ten minutes, then work through it.
 
-Only the station knows the state of a clearance once it is granted. The authority keeps none.
+### 1. Try it with logs
 
-## Scenarios
+Every container also prints traditional log lines. Nothing is hidden: the cause is in there.
 
-Each one flies a single-use ship and prints its trace ID, so you can find it in Aspire.
+```bash
+task logs:grep -- expired
+task logs:grep -- salt-comet
+```
 
-| Command | What to look for |
-|---|---|
-| `task scenario:landed` | One trace across three services |
-| `task scenario:alliance` | The authority denies it, so there is no station span |
-| `task scenario:oversize` | Several failed checks on a single span |
-| `task scenario:full` | `station_full`, with `retryable` set to true |
-| `task scenario:expired` | A separate `expire reservation` trace, linked to the grant |
-| `task scenario:wrong-bay` | The assigned and requested bays, side by side |
-| `task scenario:station-down` | A real error, unlike the denials above |
+Give it five minutes. Which ship lost its clearance? What was it carrying? What do the others have in common?
 
-All but `alliance` use Pinhole Outpost, a one-bay station the other ships never visit.
-
-## Reading the telemetry
-
-- **One span per operation, with everything on it.** The ship, manifest, station, bay, decision and every check are attributes of the request span, under `spaceport.*`.
-- **Every check is recorded, pass or fail:** `spaceport.check.<name>.passed`, `.required` and `.limit`.
-- **Denied is not broken.** Denials and expiries are outcomes in `spaceport.outcome`. Error status is for faults. The one exception is an HTTP client span that receives a 4xx, which OpenTelemetry conventions mark as an error.
-- **Links join separate traces:** retries to the previous attempt, departures to the docking, and expiries to the grant.
-- `service.name` is the role (`ship`, `station`, `port-authority`). `service.instance.id` says which one.
-
-## Investigation: the missed landings
-
-Some ships keep losing their clearance. Station staff blame careless pilots. Leave the fleet running for about ten minutes, then find out what is really going on.
+### 2. Try it with wide spans
 
 1. Find `dock` spans where `spaceport.outcome` is `expired`.
 2. Compare them with `dock` spans where it is `landed`. What differs in the approach?
@@ -69,9 +51,83 @@ In Aspire, filter traces by attribute and compare a few by hand. In Honeycomb, q
 
 Navigation firmware `4.2.0` flies badly with `cryogenics` aboard. The approach takes 25-35 seconds and needs many course corrections, so the 20-second clearance runs out.
 
-Neither attribute explains it alone: `4.2.0` ships land fine with other cargo, and other firmware lands fine with cryogenics. Separate log lines for "firmware loaded", "cargo aboard" and "clearance expired" would leave you to join them yourself. Here they are already on one span.
+Neither attribute explains it alone: `4.2.0` ships land fine with other cargo, and other firmware lands fine with cryogenics. In the logs, firmware, cargo and expiry are separate lines in separate containers, so you have to join them yourself. Here they are already on one span.
 
 </details>
+
+### 3. Ship the fix, and prove it
+
+```bash
+task rollout:firmware   # two of the three affected ships get the fix
+```
+
+Compare outcomes for the old and new firmware, looking only at the cargo that caused trouble. The third ship is your control. When you are convinced, run `task rollout:all`. `task rollout:undo` puts everything back.
+
+## More mysteries
+
+Start one, give it a few minutes, and find the cause in the telemetry. No span or log names the fault.
+
+| Command | The complaint |
+|---|---|
+| `task incident:1` | **The audit.** More cargo is leaving than ever arrived |
+| `task incident:2` | **The slow dock.** Landing sometimes takes seconds longer, but the average looks fine |
+| `task incident:3` | **The queue.** Freeport Kestrel is turning ships away, though nothing has failed |
+| `task incident:random` | One of the above, without saying which |
+
+`task incident:reveal` gives the answer and `task incident:clear` ends it.
+
+## The map
+
+`task map` shows ships moving, bays filling and clearances counting down. Select a ship to open its latest trace in Aspire.
+
+You can also **fly your own ship**. Choose a ship, cargo and destination, and one of three charter containers flies it. The result links to your trace.
+
+To let a room full of people use the map, set `MAP_BIND=0.0.0.0` in `.env` and run `task up`. Anyone on your network can then book flights, but the mysteries cannot be started or revealed from the map. Trace links point to `localhost`, so they only work on your machine unless you also publish Aspire and set `ASPIRE_PUBLIC_URL`. Aspire has no login here, so think before you publish it.
+
+## Solar storms
+
+`task weather:storm` delays or loses about a third of the messages ships send. `task weather:clear` ends it.
+
+Ships resend when no reply comes. Sometimes the station had already acted and only the reply was lost, so stations recognise repeats instead of booking a second bay. Look for `http.request.resend_count` on client spans and `spaceport.request.replayed` on server spans.
+
+## Scenarios
+
+Each one flies a single-use ship and prints its trace ID. They ignore storms and incidents, so they always behave the same way.
+
+| Command | What to look for |
+|---|---|
+| `task scenario:landed` | One trace across three services |
+| `task scenario:alliance` | The authority denies it, so there is no station span |
+| `task scenario:oversize` | Several failed checks on a single span |
+| `task scenario:full` | `station_full`, with `retryable` set to true |
+| `task scenario:expired` | A separate `expire reservation` trace, linked to the grant |
+| `task scenario:wrong-bay` | The assigned and requested bays, side by side |
+| `task scenario:mayday` | Two traces linked both ways: one ship's emergency is another's lost bay |
+| `task scenario:turnaround` | Refuelling and customs in parallel, and `held_up_by` saying which was slower |
+| `task scenario:storm` | Resent messages (losses are random, so run it a few times) |
+| `task scenario:station-down` | A real error, unlike the denials above |
+
+All but `alliance` use Pinhole Outpost, a one-bay station the other ships never visit.
+
+## The rules
+
+- **Neutral** stations accept any ship. **Alliance** stations accept only their own members.
+- The authority checks alliances. The station checks length, mass, docking collar, hazmat rating, passengers and cargo, then reserves the smallest free bay that fits.
+- A clearance lasts 20 seconds. After that the bay is released and a late ship is refused.
+- Ships try up to 3 times when a station is full, their clearance expired or a mayday took their bay. Otherwise they go elsewhere.
+- A **mayday** overrides alliances and can take a reserved bay, but never one with a ship in it.
+- After landing, ships refuel and clear customs before leaving. All stations share three customs inspectors.
+
+Only the station knows the state of a clearance once it is granted. The authority keeps none.
+
+## Reading the telemetry
+
+- **One span per operation, with everything on it.** The ship, manifest, station, bay, decision and every check are attributes of the request span, under `spaceport.*`.
+- **Every check is recorded, pass or fail:** `spaceport.check.<name>.passed`, `.required` and `.limit`.
+- **Denied is not broken.** Denials and expiries are outcomes in `spaceport.outcome`. Error status is for faults. The one exception is an HTTP client span that receives a 4xx, which OpenTelemetry conventions mark as an error.
+- **Links join separate traces:** retries to the previous attempt, turnarounds and departures to the docking, expiries to the grant, and maydays to the ship they displaced.
+- `service.name` is the role (`ship`, `station`, `port-authority`, `customs`). `service.instance.id` says which one.
+- **Traffic control is not instrumented.** It is stage machinery that runs the map and the mysteries. Ships keep flying without it.
 
 ## Honeycomb (optional)
 
@@ -92,4 +148,4 @@ Set `SPACEPORT_TIME_SCALE=0.5` to run everything twice as fast.
 ## Checks
 
 - `task check` builds, lints and runs the Go tests.
-- `task e2e` runs the fleet and every scenario in a separate Compose project, then checks the telemetry that left the collector.
+- `task e2e` runs three suites side by side in separate Compose projects, then checks the telemetry that left the collector.

@@ -27,6 +27,8 @@ x-ship: &ship
   profiles: ["fleet"]
   depends_on:
     port-authority: { condition: service_healthy }
+    traffic-control: { condition: service_healthy }
+    customs: { condition: service_healthy }
     kestrel: { condition: service_healthy }
     tollgate: { condition: service_healthy }
     bastion: { condition: service_healthy }
@@ -54,6 +56,20 @@ services:
     command: ["authority"]
     ports:
       - "127.0.0.1:${AUTHORITY_PORT}:8080"
+
+  customs:
+    <<: *server
+    command: ["customs"]
+
+  # The map. Its controls listen on 8081, which is deliberately not published.
+  traffic-control:
+    <<: *server
+    command: ["traffic-control"]
+    environment:
+      <<: *env
+      ASPIRE_PUBLIC_URL: ${ASPIRE_PUBLIC_URL}
+    ports:
+      - "${MAP_BIND}:${MAP_PORT}:8080"
 
   # Stations
   kestrel:
@@ -99,6 +115,17 @@ services:
   salt-comet:
     <<: *ship
     command: ["ship", "-id", "salt-comet"]
+
+  # Charter ships, flown to order from the map
+  charter-1:
+    <<: *ship
+    command: ["ship", "-id", "charter-1"]
+  charter-2:
+    <<: *ship
+    command: ["ship", "-id", "charter-2"]
+  charter-3:
+    <<: *ship
+    command: ["ship", "-id", "charter-3"]
 
   # One-shot ships, started by `task scenario:*`.
   scenario-ship:

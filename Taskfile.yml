@@ -37,30 +37,42 @@ tasks:
     deps: [build, lint, test]
 
   e2e:
-    desc: Run the fleet and every scenario in isolation, then check the telemetry
+    desc: Run the fleet, scenarios and incidents in isolation, then check the telemetry
     deps: [build]
-    cmds: [scripts/e2e.sh]
+    cmds:
+      - task: e2e:suites
+
+  e2e:suites:
+    internal: true
+    deps:
+      - { task: "e2e:suite", vars: { SUITE: baseline } }
+      - { task: "e2e:suite", vars: { SUITE: incidents } }
+      - { task: "e2e:suite", vars: { SUITE: conditions } }
+
+  e2e:suite:
+    internal: true
+    cmds: ["scripts/e2e.sh {{.SUITE}}"]
 
   up:
     desc: Start the stations, the fleet, the collector and Aspire
     deps: [build]
     cmds:
       - docker compose --profile fleet up -d --wait
-      - echo "Aspire dashboard -> http://localhost:{{.ASPIRE_UI_PORT}}"
+      - echo "Aspire -> http://localhost:{{.ASPIRE_UI_PORT}}   Map -> http://localhost:{{.MAP_PORT}}"
 
   up:honeycomb:
     desc: Like up, and also send telemetry to Honeycomb (needs .env.local)
     deps: [build]
     cmds:
       - docker compose -f compose.yaml -f compose.honeycomb.yaml --profile fleet up -d --wait
-      - echo "Aspire dashboard -> http://localhost:{{.ASPIRE_UI_PORT}}"
+      - echo "Aspire -> http://localhost:{{.ASPIRE_UI_PORT}}   Map -> http://localhost:{{.MAP_PORT}}"
 
   down:
     desc: Stop and remove everything
     cmds: [docker compose --profile fleet --profile scenario down --remove-orphans]
 
   restart:
-    desc: Recreate the stack, which also clears Aspire's data
+    desc: Recreate the stack, which also clears Aspire's data and all incidents
     cmds:
       - task: down
       - task: up
@@ -72,6 +84,15 @@ tasks:
   logs:
     desc: "Follow logs, optionally for some services (task logs -- pinhole)"
     cmds: ["docker compose --profile fleet logs -f {{.CLI_ARGS}}"]
+
+  logs:grep:
+    desc: "Search the old-style logs (task logs:grep -- 'bay K2')"
+    silent: true
+    cmds: ["docker compose --profile fleet logs --no-color 2>/dev/null | grep -iE -- {{.CLI_ARGS}}"]
+
+  map:
+    desc: Open the traffic map
+    cmds: ["open http://localhost:{{.MAP_PORT}}"]
 
   open:
     desc: Open the Aspire dashboard
@@ -98,3 +119,62 @@ tasks:
   scenario:station-down:
     desc: The station goes dark, producing a real error
     cmds: [scripts/scenario.sh station-down]
+  scenario:mayday:
+    desc: A damaged ship takes the bay reserved for another
+    cmds: [scripts/scenario.sh mayday]
+  scenario:storm:
+    desc: A ship flies through a solar storm that loses messages
+    cmds: [scripts/scenario.sh storm]
+  scenario:turnaround:
+    desc: A docked ship refuels and clears customs in parallel
+    cmds: [scripts/scenario.sh turnaround]
+
+  control:
+    internal: true
+    silent: true
+    cmds: ["docker compose exec -T traffic-control /spaceport control {{.DO}}"]
+
+  rollout:firmware:
+    desc: Upgrade two of the three affected ships, leaving one to compare
+    silent: true
+    cmds: [{ task: control, vars: { DO: rollout canary } }]
+  rollout:all:
+    desc: Upgrade every affected ship
+    silent: true
+    cmds: [{ task: control, vars: { DO: rollout all } }]
+  rollout:undo:
+    desc: Return to the original firmware
+    silent: true
+    cmds: [{ task: control, vars: { DO: rollout undo } }]
+  weather:storm:
+    desc: Start a solar storm across the fleet
+    silent: true
+    cmds: [{ task: control, vars: { DO: weather storm } }]
+  weather:clear:
+    desc: End the storm
+    silent: true
+    cmds: [{ task: control, vars: { DO: weather clear } }]
+  incident:1:
+    desc: Start a mystery - The audit
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident 1 } }]
+  incident:2:
+    desc: Start a mystery - The slow dock
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident 2 } }]
+  incident:3:
+    desc: Start a mystery - The queue
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident 3 } }]
+  incident:random:
+    desc: Start a mystery without saying which
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident random } }]
+  incident:reveal:
+    desc: Show the answer
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident reveal } }]
+  incident:clear:
+    desc: End every incident
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident clear } }]

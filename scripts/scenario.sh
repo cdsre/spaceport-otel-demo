@@ -39,11 +39,24 @@ case "${1:-}" in
   wrong-bay)
     wait_free_bays 1
     fly -id test-wren -station pinhole -approach "${APPROACH:-1s}" -bay P9 -expect refused ;;
+  mayday)
+    wait_free_bays 1
+    fly -id test-wren -station pinhole -approach "${VICTIM_APPROACH:-6s}" -expect bumped &
+    victim=$!
+    wait_free_bays 0
+    fly -id test-finch -station pinhole -approach 500ms -stay 5s -mayday -expect landed
+    wait "$victim" ;;
+  storm)
+    wait_free_bays 1
+    fly -id test-wren -station pinhole -approach "${APPROACH:-1s}" -storm ;;
+  turnaround)
+    wait_free_bays 1
+    fly -id test-wren -station pinhole -approach "${APPROACH:-1s}" -services -expect landed ;;
   station-down)
     trap '"${dc[@]}" --progress quiet up -d --no-deps --wait pinhole' EXIT
     "${dc[@]}" --progress quiet stop pinhole
     fly -id test-wren -station pinhole -expect failed ;;
   *)
-    echo "usage: $0 landed|alliance|oversize|full|expired|wrong-bay|station-down" >&2
+    echo "usage: $0 landed|alliance|oversize|full|expired|wrong-bay|mayday|storm|turnaround|station-down" >&2
     exit 2 ;;
 esac
