@@ -31,13 +31,13 @@ func Meter() metric.Meter  { return otel.Meter(scope) }
 
 // Setup installs global providers that export over OTLP, configured by the standard OTEL_* variables.
 // The returned function flushes and stops them.
-func Setup(ctx context.Context, service, instance, version string, extra ...attribute.KeyValue) (func(context.Context) error, error) {
-	attrs := append([]attribute.KeyValue{
+func Setup(ctx context.Context, service, instance, version string) (func(context.Context) error, error) {
+	attrs := []attribute.KeyValue{
 		semconv.ServiceName(service),
 		semconv.ServiceNamespace("spaceport"),
 		semconv.ServiceInstanceID(instance),
 		semconv.ServiceVersion(version),
-	}, extra...)
+	}
 	if id := containerID(); id != "" {
 		attrs = append(attrs, semconv.ContainerID(id))
 	}

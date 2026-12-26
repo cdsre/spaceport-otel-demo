@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -120,5 +121,8 @@ func (l *Link) checkIn(ctx context.Context) (d Directives, err error) {
 		return d, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return d, fmt.Errorf("check in: %s", resp.Status)
+	}
 	return d, json.NewDecoder(resp.Body).Decode(&d)
 }

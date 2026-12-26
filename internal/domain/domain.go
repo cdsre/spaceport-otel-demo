@@ -2,6 +2,7 @@
 package domain
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"time"
@@ -189,14 +190,11 @@ func Assess(s Ship, m Manifest, st Station, av Availability) Assessment {
 	check("cargo", m.CargoMassT <= av.CargoLeftT, m.CargoMassT, av.CargoLeftT,
 		ReasonCargo, m.CargoMassT <= st.CargoCapacityT)
 
-	a.Reasons = append(permanent, temporary...)
+	a.Reasons = slices.Concat(permanent, temporary)
 	a.Retryable = len(permanent) == 0 && len(temporary) > 0
 	if len(a.Reasons) == 0 {
 		best := slices.MinFunc(free, func(x, y Bay) int {
-			if x.MaxLengthM != y.MaxLengthM {
-				return int(x.MaxLengthM*1000 - y.MaxLengthM*1000)
-			}
-			return int(x.MaxMassT*1000 - y.MaxMassT*1000)
+			return cmp.Or(cmp.Compare(x.MaxLengthM, y.MaxLengthM), cmp.Compare(x.MaxMassT, y.MaxMassT))
 		})
 		a.Bay = &best
 	}

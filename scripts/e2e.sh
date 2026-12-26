@@ -11,7 +11,7 @@ case "$suite" in
   *) echo "usage: $0 baseline|incidents|mysteries|conditions" >&2; exit 2 ;;
 esac
 export E2E_SUITE=$suite SPACEPORT_ENVIRONMENT=e2e MAP_BIND=127.0.0.1
-export ASPIRE_UI_PORT=$((base + 1)) AUTHORITY_PORT=$((base + 2)) PINHOLE_PORT=$((base + 3)) MAP_PORT=$((base + 4))
+export ASPIRE_UI_PORT=$((base + 1)) PINHOLE_PORT=$((base + 2)) MAP_PORT=$((base + 3))
 export SPACEPORT_TIME_SCALE=0.15 APPROACH=300ms EXPIRED_APPROACH=2500ms HOLD=4s
 [[ $suite == conditions ]] && export SPACEPORT_TIME_SCALE=0.3 VICTIM_APPROACH=2500ms
 export COMPOSE="docker compose -p spaceport-e2e-$suite -f compose.yaml -f compose.e2e.yaml"
@@ -28,16 +28,12 @@ mkdir -p "$dir" && chmod 777 "$dir" && rm -f "$out" "$dir/spans.json" && : >"$lo
 say() { echo "[$suite] $*" | tee -a "$log"; }
 control() { "${dc[@]}" exec -T traffic-control /spaceport control "$@"; }
 
-# Flattens OTLP JSON into one object per span. A partly written last line is skipped.
-spans() {
-  jq -cR 'fromjson? | .resourceSpans[]? | (.resource.attributes | map({key, value: (.value | to_entries[0].value)}) | from_entries) as $r
-    | .scopeSpans[].spans[]
-    | {name, kind, trace: .traceId, id: .spanId, status: (.status.code // 0), message: (.status.message // ""), dropped: (.droppedAttributesCount // 0),
-       links: [.links[]?.spanId], linkTraces: [.links[]?.traceId], start: (.startTimeUnixNano | tonumber / 1e9),
-       service: $r["service.name"], instance: $r["service.instance.id"], resource: $r,
-       a: ((.attributes // []) | map({key, value: (.value | to_entries[0].value)}) | from_entries)}' "$out" | jq -s . >"$dir/spans.json"
-}
-query() { jq -e "$1" "$dir/spans.json" >/dev/null; }
+not() { ! "$@"; }
+
+# Queries are the functions in scripts/e2e/$suite.jq and lib.jq.
+run_jq() { jq -L scripts/e2e "$1" "include \"lib\"; include \"$suite\"; $2" "$dir/spans.json"; }
+query() { run_jq -e "$1" >/dev/null; }
+spans() { jq -L scripts/e2e -cR 'include "lib"; flatten_spans' "$out" | jq -s . >"$dir/spans.json"; }
 
 # Polls until the telemetry satisfies a condition, or gives up and lets the checks report why.
 wait_for() {
@@ -51,16 +47,18 @@ wait_for() {
 }
 
 failures=0
-check() {
-  if query "$2"; then say "ok    $1"; else say "FAIL  $1"; failures=$((failures + 1)); fi
+# Runs a command and records whether it succeeded.
+report() {
+  local name=$1
+  shift
+  if "$@"; then say "ok    $name"; else say "FAIL  $name"; failures=$((failures + 1)); fi
 }
-dock() { echo "[.[] | select(.name == \"dock\" and .instance == \"$1\" and .a[\"spacedemo.docking.status\"] == \"$2\")]"; }
-fleet='[.[] | select(.instance | test("^(test|charter)-") | not)]'
+check() { report "$1" query "$2"; }
 
 "${dc[@]}" --progress quiet --profile fleet up -d --wait
 # shellcheck source=/dev/null
 source "scripts/e2e/$suite.sh"
 
-check "no span lost attributes" 'all(.[]; .dropped == 0)'
+check "no span lost attributes" no_attributes_lost
 [[ $failures == 0 ]] || { say "$failures check(s) failed; spans are in $dir/spans.json"; exit 1; }
 say "passed in ${SECONDS}s"

@@ -46,7 +46,9 @@ func newWorld(t *testing.T, ttl time.Duration) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspections := customs.NewServer(1, domain.Range{Min: 30 * time.Millisecond, Max: 31 * time.Millisecond})
+	inspections := customs.NewServer(&domain.Universe{Inspectors: 1,
+		Ships:   []domain.Ship{{ID: "scenario", ScenarioOnly: true}},
+		Timings: domain.Timings{Inspection: domain.Range{Min: 30 * time.Millisecond, Max: 31 * time.Millisecond}}})
 	cs := httptest.NewServer(inspections.Handler())
 	t.Cleanup(cs.Close)
 	ss.Customs, ss.CustomsURL = api.NewClient(time.Second, nil), cs.URL
@@ -111,7 +113,7 @@ func want(t *testing.T, s tracetest.SpanStub, kv map[string]any) {
 func TestLandingIsOneWideTraceAcrossThreeServices(t *testing.T) {
 	w := newWorld(t, time.Minute)
 	res := w.pilot.Dock(t.Context(), plan())
-	if res.Outcome != OutcomeLanded {
+	if res.Outcome != domain.DockingLanded {
 		t.Fatalf("got %+v", res)
 	}
 	dock := w.find(t, "dock", trace.SpanKindInternal)
@@ -147,7 +149,7 @@ func TestLandingIsOneWideTraceAcrossThreeServices(t *testing.T) {
 func TestAllianceDenialNeverReachesTheStation(t *testing.T) {
 	w := newWorld(t, time.Minute)
 	w.pilot.Ship.Alliance = domain.Neutral
-	if res := w.pilot.Dock(t.Context(), plan()); res.Outcome != OutcomeDenied || res.Retryable {
+	if res := w.pilot.Dock(t.Context(), plan()); res.Outcome != domain.DockingDenied || res.Retryable {
 		t.Fatalf("got %+v", res)
 	}
 	dock := w.find(t, "dock", trace.SpanKindInternal)
@@ -167,7 +169,7 @@ func TestExpiryIsLinkedToTheGrant(t *testing.T) {
 	p := plan()
 	p.Approach = 60 * time.Millisecond
 	res := w.pilot.Dock(t.Context(), p)
-	if res.Outcome != OutcomeExpired || !res.Retryable {
+	if res.Outcome != domain.DockingExpired || !res.Retryable {
 		t.Fatalf("got %+v", res)
 	}
 	grant := w.find(t, "POST /reservations", trace.SpanKindServer)
@@ -194,7 +196,7 @@ func TestWrongBayIsRefused(t *testing.T) {
 	w := newWorld(t, time.Minute)
 	p := plan()
 	p.BayID = "P9"
-	if res := w.pilot.Dock(t.Context(), p); res.Outcome != OutcomeRefused {
+	if res := w.pilot.Dock(t.Context(), p); res.Outcome != domain.DockingRefused {
 		t.Fatalf("got %+v", res)
 	}
 	want(t, w.find(t, "POST /reservations/{id}/landing", trace.SpanKindServer),
@@ -204,7 +206,7 @@ func TestWrongBayIsRefused(t *testing.T) {
 func TestUnreachableStationIsAnError(t *testing.T) {
 	w := newWorld(t, time.Minute)
 	w.stop()
-	if res := w.pilot.Dock(t.Context(), plan()); res.Outcome != OutcomeFailed {
+	if res := w.pilot.Dock(t.Context(), plan()); res.Outcome != domain.DockingFailed {
 		t.Fatalf("got %+v", res)
 	}
 	for _, s := range []tracetest.SpanStub{w.find(t, "dock", trace.SpanKindInternal), w.find(t, "POST /clearances", trace.SpanKindServer)} {
@@ -303,7 +305,7 @@ func TestLostRepliesDoNotBookTwice(t *testing.T) {
 	w.script(replyLost, requestLost, delivered, replyLost, delivered)
 	p := plan()
 	res := w.pilot.Dock(t.Context(), p)
-	if res.Outcome != OutcomeLanded || !res.Clearance.Replayed {
+	if res.Outcome != domain.DockingLanded || !res.Clearance.Replayed {
 		t.Fatalf("got %+v", res)
 	}
 	if n := len(w.station.Ledger.Occupants()); n != 1 {
@@ -328,7 +330,7 @@ func TestLostRepliesDoNotBookTwice(t *testing.T) {
 func TestShipThatNeverHearsItLandedGivesTheBayBack(t *testing.T) {
 	w := newWorld(t, time.Minute)
 	w.script(1, 0.2, 0.2, 0.2, 0.2)
-	if res := w.pilot.Dock(t.Context(), plan()); res.Outcome != OutcomeFailed {
+	if res := w.pilot.Dock(t.Context(), plan()); res.Outcome != domain.DockingFailed {
 		t.Fatalf("got %+v", res)
 	}
 	if n := len(w.station.Ledger.Occupants()); n != 0 {
@@ -353,7 +355,7 @@ func TestMaydayAndVictimLinkToEachOther(t *testing.T) {
 	hurt := w.pilot.Dock(t.Context(), p)
 	close(release)
 	bumped := <-done
-	if hurt.Outcome != OutcomeLanded || bumped.Outcome != OutcomeBumped || !bumped.Retryable {
+	if hurt.Outcome != domain.DockingLanded || bumped.Outcome != domain.DockingBumped || !bumped.Retryable {
 		t.Fatalf("mayday=%s victim=%s", hurt.Outcome, bumped.Outcome)
 	}
 	linked := func(from, to trace.TraceID) bool {
@@ -504,7 +506,7 @@ func TestDenialStatusCodes(t *testing.T) {
 		t.Helper()
 		w.spans.Reset()
 		res := w.pilot.Dock(t.Context(), plan())
-		if res.Outcome != OutcomeDenied || res.Retryable != retryable {
+		if res.Outcome != domain.DockingDenied || res.Retryable != retryable {
 			t.Fatalf("%s: %+v", name, res)
 		}
 		for _, span := range spans {
@@ -521,7 +523,7 @@ func TestDenialStatusCodes(t *testing.T) {
 		}
 	}
 	first := w.pilot.Dock(t.Context(), plan())
-	if first.Outcome != OutcomeLanded {
+	if first.Outcome != domain.DockingLanded {
 		t.Fatal(first.Outcome)
 	}
 	check("full", http.StatusConflict, "station_full", true, "POST /clearances", "POST /reservations")
@@ -535,7 +537,7 @@ func TestEchoRepeatsWithoutBookingTwice(t *testing.T) {
 	w := newWorld(t, time.Minute)
 	p := plan()
 	p.Echo = true
-	if res := w.pilot.Dock(t.Context(), p); res.Outcome != OutcomeLanded {
+	if res := w.pilot.Dock(t.Context(), p); res.Outcome != domain.DockingLanded {
 		t.Fatalf("got %+v", res)
 	}
 	if n := len(w.station.Ledger.Occupants()); n != 1 {

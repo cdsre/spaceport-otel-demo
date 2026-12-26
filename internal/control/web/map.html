@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Spaceport traffic control</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 1l5 13-5-3-5 3z' fill='%23f0b45b'/></svg>"
+    />
+    <link rel="stylesheet" href="/map.css" />
+    <script src="/map.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <h1>Spaceport traffic control</h1>
+      <span id="notice" role="status">Connecting</span>
+      <div class="key">
+        <span class="neutral">Neutral</span>
+        <span class="helion">Helion Compact</span>
+        <span class="meridian">Meridian League</span>
+      </div>
+    </header>
+    <main id="sky">
+      <svg viewBox="0 0 1000 720" aria-label="Map of ships and stations. Select a ship to open its trace.">
+        <g id="stars"></g>
+        <g id="stations"></g>
+        <g id="ships"></g>
+      </svg>
+    </main>
+    <aside>
+      <section>
+        <h2>Fly your own ship</h2>
+        <form id="fly">
+          <label class="wide">
+            Callsign
+            <input name="callsign" required maxlength="24" placeholder="Name your ship" autocomplete="off" />
+          </label>
+          <label
+            >Ship
+            <select name="class"></select
+          ></label>
+          <label
+            >Destination
+            <select name="station_id"></select
+          ></label>
+          <label
+            >Alliance
+            <select name="alliance"></select
+          ></label>
+          <label
+            >Navigation firmware
+            <select name="firmware"></select
+          ></label>
+          <label
+            >Cargo
+            <select name="cargo_type"></select
+          ></label>
+          <label
+            >Cargo mass (t) <input name="cargo_mass_t" type="number" min="0" step="1" value="20"
+          /></label>
+          <label>Passengers <input name="passengers" type="number" min="0" step="1" value="2" /></label>
+          <label class="check"><input name="mayday" type="checkbox" /> Mayday</label>
+          <button class="wide">Request clearance</button>
+        </form>
+        <div id="result" role="status"></div>
+      </section>
+      <section>
+        <h2>Ships</h2>
+        <ul id="fleet"></ul>
+      </section>
+    </aside>
+  </body>
+</html>

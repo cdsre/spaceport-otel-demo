@@ -14,7 +14,7 @@ type Cargo struct {
 	Hazard int    `json:"hazard"`
 }
 
-var Cargoes = []Cargo{{"cryogenics", 1}, {"foodstuffs", 0}, {"machinery", 0}, {"medical", 1}, {"ore", 0}, {"reactor-fuel", 3}}
+var Cargoes = []Cargo{{Cryogenics, 1}, {"foodstuffs", 0}, {"machinery", 0}, {"medical", 1}, {"ore", 0}, {"reactor-fuel", 3}}
 
 // Hulls are the ship designs a visitor can charter.
 var Hulls = []Ship{
@@ -24,7 +24,7 @@ var Hulls = []Ship{
 	{Class: "bulk-hauler", LengthM: 240, DryMassT: 1600, Collar: "clamp", Crew: 22, CargoCapacityT: 900},
 }
 
-var Firmwares = []string{"4.1.3", "4.2.0", "4.2.1"}
+var Firmwares = []string{"4.1.3", FaultyFirmware, FixedFirmware}
 
 // Order is a visitor's request to fly a charter ship.
 type Order struct {

@@ -54,8 +54,6 @@ services:
   port-authority:
     <<: *server
     command: ["authority"]
-    ports:
-      - "127.0.0.1:${AUTHORITY_PORT}:8080"
 
   customs:
     <<: *server

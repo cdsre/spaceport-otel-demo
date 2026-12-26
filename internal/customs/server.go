@@ -18,16 +18,16 @@ import (
 )
 
 type Server struct {
-	duration   domain.Range
+	universe   *domain.Universe
 	inspectors chan string // the ones free to work
 	waiting    atomic.Int64
 	Conditions func() control.Directives
 }
 
-func NewServer(inspectors int, duration domain.Range) *Server {
-	s := &Server{duration: duration, inspectors: make(chan string, inspectors),
+func NewServer(u *domain.Universe) *Server {
+	s := &Server{universe: u, inspectors: make(chan string, u.Inspectors),
 		Conditions: func() control.Directives { return control.Directives{} }}
-	for i := range inspectors {
+	for i := range u.Inspectors {
 		s.inspectors <- fmt.Sprintf("inspector-%d", i+1)
 	}
 	return s
@@ -43,14 +43,14 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 	span := trace.SpanFromContext(r.Context())
 	var req api.InspectionRequest
 	if err := api.Read(w, r, &req); err != nil {
-		span.SetAttributes(attribute.String("error.type", "invalid_request"))
-		api.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		span.SetAttributes(telemetry.ErrorType.String(api.CodeInvalidRequest))
+		api.WriteError(w, http.StatusBadRequest, api.CodeInvalidRequest, err.Error())
 		return
 	}
 	span.SetAttributes(telemetry.Ship(req.Ship)...)
 	span.SetAttributes(telemetry.Manifest(req.Ship, req.Manifest)...)
 	span.SetAttributes(telemetry.ClearanceID.String(req.ClearanceID),
-		attribute.String("spacedemo.station.id", req.StationID),
+		telemetry.StationID.String(req.StationID),
 		attribute.Int("spacedemo.customs.inspectors", cap(s.inspectors)),
 		telemetry.CustomsQueueAhead.Int64(s.waiting.Load()))
 
@@ -83,16 +83,19 @@ func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
 
 // inspection is how long this inspector takes over this ship.
 func (s *Server) inspection(inspector string, req api.InspectionRequest) time.Duration {
-	d := s.duration.Pick()
+	d := s.universe.Timings.Inspection.Pick()
 	if req.Manifest.HazardClass >= 2 {
 		d *= 2
+	}
+	if sh, ok := s.universe.Ship(req.Ship.ID); ok && sh.ScenarioOnly {
+		return d // scenarios ignore incidents
 	}
 	c := s.Conditions()
 	if c.LaxInspector == inspector && c.LaxAlliance == req.Ship.Alliance {
 		return d / 100
 	}
 	if c.SlowInspector == inspector {
-		d += 2 * s.duration.Max // longer than any normal inspection
+		d += 2 * s.universe.Timings.Inspection.Max // longer than any normal inspection
 	}
 	return d
 }

@@ -86,7 +86,7 @@ func TestRollout(t *testing.T) {
 	s := newServer(t)
 	upgraded := func() (ids []string) {
 		for _, sh := range s.universe.Ships {
-			if s.accept(ship(sh.ID)).Firmware == fixedFirmware {
+			if s.accept(ship(sh.ID)).Firmware == domain.FixedFirmware {
 				ids = append(ids, sh.ID)
 			}
 		}
@@ -158,11 +158,11 @@ func TestIncidentsAreNotConfounded(t *testing.T) {
 		if a := domain.Assess(sh, lo, st, all); a.Bay == nil || a.Bay.ID != SlowBay || !domain.CheckAlliance(sh, st).Passed {
 			continue
 		}
-		min, max := domain.GrossMassT(sh, lo), domain.GrossMassT(sh, hi)
+		lightest, heaviest := domain.GrossMassT(sh, lo), domain.GrossMassT(sh, hi)
 		switch {
-		case max*1.01 < SlowBayAboveT:
+		case heaviest*1.01 < SlowBayAboveT:
 			light++
-		case min > SlowBayAboveT:
+		case lightest > SlowBayAboveT:
 			heavy++
 		default:
 			both++

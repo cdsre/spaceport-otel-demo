@@ -43,7 +43,7 @@ func NewServer(st domain.Station, t domain.Timings) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	id := metric.WithAttributes(attribute.String("spacedemo.station.id", st.ID))
+	id := metric.WithAttributes(telemetry.StationID.String(st.ID))
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		o.ObserveInt64(occupied, int64(len(st.Bays)-len(s.Ledger.Availability().FreeBays)), id)
 		o.ObserveInt64(total, int64(len(st.Bays)), id)
@@ -93,7 +93,7 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 		ClearanceID: req.ClearanceID, Ship: req.Ship, Manifest: req.Manifest, Attempt: req.Attempt, Mayday: req.Mayday})
 	span.SetAttributes(telemetry.RegistryEntries.Int64(int64(d.Entries) + stale))
 	if err != nil {
-		span.SetAttributes(attribute.String("error.type", err.Error()))
+		span.SetAttributes(telemetry.ErrorType.String(err.Error()))
 		api.WriteError(w, http.StatusConflict, err.Error(), "")
 		return
 	}
@@ -119,7 +119,7 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 		resp.TTLSeconds, resp.ExpiresAt = st.ClearanceTTL.Seconds(), &res.ExpiresAt
 		span.SetAttributes(telemetry.Bay(res.Bay)...)
 		span.SetAttributes(telemetry.TTL.Float64(resp.TTLSeconds))
-		span.SetAttributes(telemetry.Docking("cleared", "", "Cleared to land at bay "+res.Bay.ID)...)
+		span.SetAttributes(telemetry.Docking(domain.DockingCleared, "", "Cleared to land at bay "+res.Bay.ID)...)
 		logbook.Info("bays", "bay %s reserved for %s", res.Bay.ID, req.Ship.Name)
 	} else {
 		logbook.Info("bays", "no bay for %s: %v", req.Ship.Name, d.Reasons)
@@ -128,7 +128,7 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 			resp.RetryAfterSeconds = s.Timings.Approach.Min.Seconds()
 		}
 		span.SetAttributes(telemetry.Denial(d.Reasons, d.Retryable)...)
-		span.SetAttributes(telemetry.Docking("denied", string(d.Reasons[0]), domain.Explain(d.Reasons, d.Checks))...)
+		span.SetAttributes(telemetry.Docking(domain.DockingDenied, string(d.Reasons[0]), domain.Explain(d.Reasons, d.Checks))...)
 	}
 	span.SetAttributes(telemetry.Decision.String(resp.Decision),
 		telemetry.BaysFree.Int(len(d.Before.FreeBays)),
@@ -199,18 +199,18 @@ func (s *Server) land(w http.ResponseWriter, r *http.Request) {
 		wait(r.Context(), clamp)
 		logbook.Info("bays", "bay %s clamps closed", res.Bay.ID)
 	}
-	span.SetAttributes(telemetry.Docking("landed", "", fmt.Sprintf("Landed at bay %s with %.1f s to spare", res.Bay.ID, remaining))...)
+	span.SetAttributes(telemetry.Docking(domain.DockingLanded, "", fmt.Sprintf("Landed at bay %s with %.1f s to spare", res.Bay.ID, remaining))...)
 	finish(w, span, telemetry.LandingResult, "landed", remaining, nil)
 }
 
 func refusedStatus(err error) string {
 	switch {
 	case errors.Is(err, ErrExpired):
-		return "expired"
+		return domain.DockingExpired
 	case errors.Is(err, ErrBumped):
-		return "bumped"
+		return domain.DockingBumped
 	}
-	return "refused"
+	return domain.DockingRefused
 }
 
 // refusal says in one sentence why a ship may not land.
@@ -269,7 +269,7 @@ func (s *Server) docked(w http.ResponseWriter, r *http.Request) (*Reservation, b
 	res, err := s.Ledger.Docked(r.PathValue("id"), req.ShipID)
 	s.describe(span, r.PathValue("id"), res)
 	if err != nil {
-		span.SetAttributes(attribute.String("error.type", err.Error()))
+		span.SetAttributes(telemetry.ErrorType.String(err.Error()))
 		api.WriteError(w, statusFor(err), err.Error(), "")
 		return nil, false
 	}
@@ -290,9 +290,13 @@ func (s *Server) refuel(w http.ResponseWriter, r *http.Request) {
 	span.SetAttributes(telemetry.RefuelTime.Float64(d.Seconds()))
 	logbook.Info("fuel", "pumping at bay %s", res.Bay.ID)
 	wait(r.Context(), d)
+	if r.Context().Err() != nil {
+		span.SetAttributes(telemetry.ErrorType.String("cancelled"))
+		return
+	}
 	if fault {
 		logbook.Warn("fuel", "pump stopped at bay %s", res.Bay.ID)
-		span.SetAttributes(telemetry.RefuelResult.String("pump_stopped"), attribute.String("error.type", "pump_stopped"))
+		span.SetAttributes(telemetry.RefuelResult.String("pump_stopped"), telemetry.ErrorType.String("pump_stopped"))
 		api.WriteError(w, http.StatusInternalServerError, "pump_stopped", "The fuel pump stopped before the tanks were full")
 		return
 	}
@@ -311,7 +315,7 @@ func (s *Server) customs(w http.ResponseWriter, r *http.Request) {
 	err := api.Post(r.Context(), s.Customs, s.CustomsURL, "/inspections", "/inspections", api.InspectionRequest{
 		ClearanceID: res.ClearanceID, StationID: s.Ledger.Station.ID, Ship: res.Ship, Manifest: res.Manifest}, &out)
 	if err != nil {
-		span.SetAttributes(attribute.String("error.type", "customs_unreachable"))
+		span.SetAttributes(telemetry.ErrorType.String("customs_unreachable"))
 		slog.ErrorContext(r.Context(), "customs did not answer", "error", err)
 		api.WriteError(w, http.StatusBadGateway, "customs_unreachable", "Customs did not answer")
 		return
@@ -332,7 +336,7 @@ func (s *Server) recordRelease(r Reservation) {
 	s.describe(span, r.ClearanceID, &r)
 	span.SetAttributes(telemetry.Remaining.Float64(r.ExpiresAt.Sub(r.FinishedAt).Seconds()))
 	if r.State == StateExpired {
-		span.SetAttributes(telemetry.Docking("expired", ErrExpired.Error(),
+		span.SetAttributes(telemetry.Docking(domain.DockingExpired, ErrExpired.Error(),
 			fmt.Sprintf("%s did not land at bay %s within %.0f s", r.Ship.Name, r.Bay.ID, s.Ledger.Station.ClearanceTTL.Seconds()))...)
 	}
 	slog.InfoContext(ctx, msg, "spacedemo.clearance.id", r.ClearanceID)
@@ -398,6 +402,6 @@ func statusFor(err error) int {
 }
 
 func badRequest(w http.ResponseWriter, span trace.Span, err error) {
-	span.SetAttributes(attribute.String("error.type", "invalid_request"))
-	api.WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	span.SetAttributes(telemetry.ErrorType.String(api.CodeInvalidRequest))
+	api.WriteError(w, http.StatusBadRequest, api.CodeInvalidRequest, err.Error())
 }

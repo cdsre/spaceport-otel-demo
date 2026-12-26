@@ -2,7 +2,7 @@ package control
 
 import (
 	"crypto/rand"
-	_ "embed"
+	"embed"
 	"errors"
 	"net/http"
 	"slices"
@@ -14,15 +14,13 @@ import (
 	"spaceport/internal/domain"
 )
 
-//go:embed map.html
-var mapPage []byte
+//go:embed web
+var web embed.FS
 
 const (
-	fixedFirmware = "4.2.1"
-	badFirmware   = "4.2.0"
-	maxQueue      = 10
-	silentAfter   = 5 * time.Second
-	maxFlights    = 500
+	maxQueue    = 10
+	silentAfter = 5 * time.Second
+	maxFlights  = 500
 )
 
 type seen struct {
@@ -56,11 +54,13 @@ func NewServer(u *domain.Universe, aspireURL string) *Server {
 func (s *Server) Public() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'")
-		_, _ = w.Write(mapPage)
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src data:; frame-ancestors 'none'")
+		http.ServeFileFS(w, r, web, "web/map.html")
 	})
+	for _, name := range []string{"map.css", "map.js"} {
+		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "web/"+name) })
+	}
 	mux.HandleFunc("GET /api/options", s.options)
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("POST /api/flights", s.bookFlight)
@@ -116,25 +116,25 @@ func (s *Server) rollout(action string) string {
 	}
 	var affected, names []string
 	for _, sh := range s.universe.Ships {
-		if sh.Autonomous() && sh.NavFirmware == badFirmware {
+		if sh.Autonomous() && sh.NavFirmware == domain.FaultyFirmware {
 			affected, names = append(affected, sh.ID), append(names, sh.Name)
 		}
 	}
 	held := ""
 	if action == "canary" && len(affected) > 1 {
-		held = "\n" + names[len(names)-1] + " stays on " + badFirmware + " for comparison."
+		held = "\n" + names[len(names)-1] + " stays on " + domain.FaultyFirmware + " for comparison."
 		affected, names = affected[:len(affected)-1], names[:len(names)-1]
 	}
 	for _, id := range affected {
-		s.firmware[id] = fixedFirmware
+		s.firmware[id] = domain.FixedFirmware
 	}
-	return strings.Join(names, " and ") + " will load firmware " + fixedFirmware + " before their next voyage." + held
+	return strings.Join(names, " and ") + " will load firmware " + domain.FixedFirmware + " before their next voyage." + held
 }
 
 func (s *Server) checkIn(w http.ResponseWriter, r *http.Request) {
 	var in CheckIn
 	if err := api.Read(w, r, &in); err != nil || in.Status.ID == "" {
-		api.WriteError(w, http.StatusBadRequest, "invalid_request", "")
+		api.WriteError(w, http.StatusBadRequest, api.CodeInvalidRequest, "")
 		return
 	}
 	api.Write(w, http.StatusOK, s.accept(in))
@@ -180,7 +180,7 @@ func (s *Server) dispatch(id string, in CheckIn) *domain.Order {
 func (s *Server) bookFlight(w http.ResponseWriter, r *http.Request) {
 	var o domain.Order
 	if err := api.Read(w, r, &o); err != nil {
-		api.WriteError(w, http.StatusBadRequest, "invalid_request", "The order could not be read.")
+		api.WriteError(w, http.StatusBadRequest, api.CodeInvalidRequest, "The order could not be read.")
 		return
 	}
 	o.Callsign = strings.TrimSpace(o.Callsign)
@@ -188,11 +188,20 @@ func (s *Server) bookFlight(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, http.StatusBadRequest, "invalid_order", err.Error())
 		return
 	}
+	f, ok := s.enqueue(o)
+	if !ok {
+		api.WriteError(w, http.StatusServiceUnavailable, "charters_busy", "All charter ships are busy and the queue is full. Try again shortly.")
+		return
+	}
+	api.Write(w, http.StatusAccepted, f)
+}
+
+// enqueue books an order, or reports false when the queue is full.
+func (s *Server) enqueue(o domain.Order) (Flight, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.queue) >= maxQueue {
-		api.WriteError(w, http.StatusServiceUnavailable, "charters_busy", "All charter ships are busy and the queue is full. Try again shortly.")
-		return
+		return Flight{}, false
 	}
 	o.ID = "flt-" + rand.Text()[:12]
 	s.queue = append(s.queue, o)
@@ -202,28 +211,35 @@ func (s *Server) bookFlight(w http.ResponseWriter, r *http.Request) {
 		delete(s.flights, s.order[0])
 		s.order = s.order[1:]
 	}
-	api.Write(w, http.StatusAccepted, s.flight(o.ID))
+	return s.flight(o.ID)
 }
 
-func (s *Server) flight(id string) Flight {
-	f := s.flights[id]
+// flight looks up a flight and its place in the queue. The caller holds the lock.
+func (s *Server) flight(id string) (Flight, bool) {
+	f, ok := s.flights[id]
 	if f.State == "queued" {
 		f.Ahead = slices.IndexFunc(s.queue, func(o domain.Order) bool { return o.ID == id })
 	}
-	return f
+	return f, ok
 }
 
 func (s *Server) getFlight(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.flights[r.PathValue("id")]; !ok {
+	f, ok := s.flight(r.PathValue("id"))
+	s.mu.Unlock()
+	if !ok {
 		api.WriteError(w, http.StatusNotFound, "unknown_flight", "")
 		return
 	}
-	api.Write(w, http.StatusOK, s.flight(r.PathValue("id")))
+	api.Write(w, http.StatusOK, f)
 }
 
+// state writes only after snapshot returns, so a slow client cannot hold the lock.
 func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
+	api.Write(w, http.StatusOK, s.snapshot())
+}
+
+func (s *Server) snapshot() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -243,7 +259,7 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 	byID := func(a, b Status) int { return strings.Compare(a.ID, b.ID) }
 	slices.SortFunc(ships, byID)
 	slices.SortFunc(stations, byID)
-	api.Write(w, http.StatusOK, map[string]any{"now": now, "weather": s.weather, "ships": ships, "stations": stations})
+	return map[string]any{"now": now, "weather": s.weather, "ships": ships, "stations": stations}
 }
 
 func (s *Server) options(w http.ResponseWriter, _ *http.Request) {

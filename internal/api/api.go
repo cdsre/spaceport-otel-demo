@@ -25,6 +25,9 @@ const (
 	Denied  = "denied"
 )
 
+// CodeInvalidRequest is the error code for a request that cannot be read or fails validation.
+const CodeInvalidRequest = "invalid_request"
+
 type ClearanceRequest struct {
 	RequestID   string          `json:"request_id"`             // the same for every resend of one request
 	ClearanceID string          `json:"clearance_id,omitempty"` // set by the authority
@@ -216,7 +219,7 @@ func PostRetry(ctx context.Context, c *http.Client, base, template, path string,
 
 // WriteDenial replies 403 for an alliance mismatch and 409 when the station cannot take the ship.
 func WriteDenial(w http.ResponseWriter, resp ClearanceResponse) {
-	resp.Docking, resp.Message = Denied, domain.Explain(resp.DenialReasons, resp.Checks)
+	resp.Docking, resp.Message = domain.DockingDenied, domain.Explain(resp.DenialReasons, resp.Checks)
 	status := http.StatusConflict
 	if len(resp.DenialReasons) > 0 {
 		resp.Code = string(resp.DenialReasons[0])

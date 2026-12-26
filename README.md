@@ -2,6 +2,8 @@
 
 A demo that shows why wide spans beat scattered logs. Ships ask a Port Authority for clearance to dock, then must land at their assigned bay before the clearance expires. Every ship and station is its own container, and all of them send OpenTelemetry data to an [Aspire dashboard](https://aspire.dev/dashboard/overview/).
 
+![The traffic map, with ships flying between five stations](docs/map.png)
+
 ```
 ship ──POST /clearances──▶ port-authority ──POST /reservations──▶ station
 ship ──POST /reservations/{id}/landing, /refuelling, /customs, /departure──▶ station
@@ -12,7 +14,7 @@ all of the above ──OTLP──▶ otel-collector ──▶ Aspire   (and Hone
 
 ## Quick start
 
-You need Docker with Compose v2, [Task](https://taskfile.dev), `jq` and `curl`. Running the tests also needs Go 1.26.
+You need Docker with Compose v2, [Task](https://taskfile.dev), `jq` and `curl`. `task check` also needs Go 1.26, [golangci-lint](https://golangci-lint.run) and [ShellCheck](https://www.shellcheck.net).
 
 ```bash
 task up      # build and start everything
@@ -94,7 +96,7 @@ Start from the complaint, not from a field you suspect:
 
 You can also **fly your own ship**. Choose a ship, cargo and destination, and one of three charter containers flies it. The result links to your trace.
 
-To let a room full of people use the map, set `MAP_BIND=0.0.0.0` in `.env` and run `task up`. Anyone on your network can then book flights, but the mysteries cannot be started or revealed from the map. Trace links point to `localhost`, so they only work on your machine unless you also publish Aspire and set `ASPIRE_PUBLIC_URL`. Aspire has no login here, so think before you publish it.
+To let a room full of people use the map, copy `.env.local.example` to `.env.local`, set `MAP_BIND=0.0.0.0` in it and run `task up`. Anyone on your network can then book flights, but the mysteries cannot be started or revealed from the map. Trace links point to `localhost`, so they only work on your machine unless you also publish Aspire and set `ASPIRE_PUBLIC_URL`. Aspire has no login here, so think before you publish it.
 
 ## Solar storms
 
@@ -104,7 +106,7 @@ Ships resend when no reply comes. Sometimes the station had already acted and on
 
 ## Scenarios
 
-Each one flies a single-use ship and prints its trace ID. They ignore storms and incidents, so they always behave the same way.
+Each one flies a single-use ship and prints its trace ID. They ignore storms and incidents, so they behave the same way each time. The one thing they share with the fleet is the queue for customs.
 
 | Command | What to look for |
 |---|---|
@@ -125,7 +127,7 @@ All but `alliance` use Pinhole Outpost, a one-bay station the other ships never 
 
 - **Neutral** stations accept any ship. **Alliance** stations accept only their own members.
 - The authority checks alliances. The station checks length, mass, docking collar, hazmat rating, passengers and cargo, then reserves the smallest free bay that fits.
-- A clearance lasts 20 seconds. After that the bay is released and a late ship is refused.
+- A clearance lasts 20 seconds, or 10 at Pinhole Outpost. After that the bay is released and a late ship is refused.
 - Ships try up to 3 times when a station is full, their clearance expired or a mayday took their bay. Otherwise they go elsewhere.
 - A **mayday** overrides alliances and can take a reserved bay, but never one with a ship in it.
 - After landing, ships refuel and clear customs before leaving. All stations share three customs inspectors.
@@ -151,16 +153,30 @@ cp .env.local.example .env.local   # add your API key
 task up:honeycomb
 ```
 
-Use a key for a dedicated Honeycomb environment, so demo data stays away from real data. The endpoint defaults to the EU region.
+`task restart:honeycomb` recreates the stack and keeps sending. Use a key for a dedicated Honeycomb environment, so demo data stays away from real data. The endpoint defaults to the EU region.
 
 ## Adding a ship or station
 
 1. Add an entry to `config/universe.yaml`.
 2. Add a service to `compose.yaml`, copying a neighbour.
 
-Set `SPACEPORT_TIME_SCALE=0.5` to run everything twice as fast.
+Set `SPACEPORT_TIME_SCALE=0.5` in `.env.local` to run everything twice as fast.
+
+## Finding your way around
+
+| Path | What is there |
+|---|---|
+| `cmd/spaceport` | The one binary, which plays every role |
+| `internal/domain` | The rules: who may dock, and where they fit |
+| `internal/authority`, `station`, `customs`, `ship` | One package for each service |
+| `internal/control` | Traffic control: the map, charters, weather and incidents |
+| `internal/telemetry` | OpenTelemetry setup and every `spacedemo.*` attribute |
+| `internal/api` | The messages between services, and the traced HTTP client |
+| `config/universe.yaml` | Stations, ships and timings |
+| `scripts` | Scenarios and end-to-end checks |
 
 ## Checks
 
 - `task check` builds, lints and runs the Go tests.
+- `task vuln` looks for known vulnerabilities.
 - `task e2e` runs four suites side by side in separate Compose projects, then checks the telemetry that left the collector.

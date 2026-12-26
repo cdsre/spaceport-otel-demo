@@ -6,11 +6,16 @@ import (
 	"spaceport/internal/domain"
 
 	"go.opentelemetry.io/otel/attribute"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
+
+// ErrorType is a low-cardinality code for what went wrong.
+const ErrorType = semconv.ErrorTypeKey
 
 // Attribute keys that are not part of the OpenTelemetry semantic conventions.
 // All of them live in the spacedemo namespace.
 const (
+	StationID          = attribute.Key("spacedemo.station.id")
 	VoyageID           = attribute.Key("spacedemo.voyage.id")
 	AttemptNumber      = attribute.Key("spacedemo.attempt.number")
 	ClearanceID        = attribute.Key("spacedemo.clearance.id")
@@ -92,7 +97,7 @@ func Manifest(s domain.Ship, m domain.Manifest) []attribute.KeyValue {
 
 func Station(s domain.Station) []attribute.KeyValue {
 	return []attribute.KeyValue{
-		attribute.String("spacedemo.station.id", s.ID),
+		StationID.String(s.ID),
 		attribute.String("spacedemo.station.name", s.Name),
 		attribute.String("spacedemo.station.kind", s.Kind),
 		attribute.String("spacedemo.station.alliance", s.Alliance),

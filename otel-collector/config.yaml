@@ -18,13 +18,8 @@ exporters:
         flush_timeout: 200ms
         max_size: 2000
 
-extensions:
-  health_check:
-    endpoint: 0.0.0.0:13133
-
 # No sampling: every trace in the demo should be findable.
 service:
-  extensions: [health_check]
   pipelines:
     traces:
       receivers: [otlp]

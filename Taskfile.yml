@@ -5,6 +5,7 @@ dotenv: [".env.local", ".env"]
 vars:
   VERSION:
     sh: git describe --always --dirty 2>/dev/null || echo dev
+  OPEN: '{{if eq OS "darwin"}}open{{else}}xdg-open{{end}}'
 
 tasks:
   default:
@@ -22,15 +23,19 @@ tasks:
     cmds: [go test -race ./...]
 
   lint:
-    desc: Check formatting, vet the code and validate the compose files
+    desc: Lint the Go code and scripts, and validate the compose and collector files
     cmds:
-      - test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - go vet ./...
+      - golangci-lint run
+      - shellcheck -x scripts/*.sh scripts/e2e/*.sh
       - docker compose --profile fleet --profile scenario config -q
       - HONEYCOMB_API_KEY=check docker compose -f compose.yaml -f compose.honeycomb.yaml config -q
       - >-
         docker run --rm -v "{{.ROOT_DIR}}/otel-collector:/c:ro" -e HONEYCOMB_API_KEY=check -e HONEYCOMB_ENDPOINT=https://example.invalid
         {{.OTEL_COLLECTOR_IMAGE}} validate --config=/c/config.yaml --config=/c/honeycomb.yaml
+
+  vuln:
+    desc: Look for known vulnerabilities in the Go code
+    cmds: [go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...]
 
   check:
     desc: Build, lint and test
@@ -78,6 +83,12 @@ tasks:
       - task: down
       - task: up
 
+  restart:honeycomb:
+    desc: Like restart, and keep sending telemetry to Honeycomb
+    cmds:
+      - task: down
+      - task: up:honeycomb
+
   ps:
     desc: Show running containers
     cmds: [docker compose --profile fleet ps]
@@ -93,11 +104,11 @@ tasks:
 
   map:
     desc: Open the traffic map
-    cmds: ["open http://localhost:{{.MAP_PORT}}"]
+    cmds: ["{{.OPEN}} http://localhost:{{.MAP_PORT}}"]
 
   open:
     desc: Open the Aspire dashboard
-    cmds: ["open http://localhost:{{.ASPIRE_UI_PORT}}"]
+    cmds: ["{{.OPEN}} http://localhost:{{.ASPIRE_UI_PORT}}"]
 
   scenario:landed:
     desc: A courier gets clearance and lands
