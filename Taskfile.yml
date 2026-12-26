@@ -168,19 +168,19 @@ tasks:
     silent: true
     cmds: [{ task: control, vars: { DO: incident 3 } }]
   incident:4:
-    desc: Start a mystery - The long inspection
+    desc: Start a mystery - The late departures
     silent: true
     cmds: [{ task: control, vars: { DO: incident 4 } }]
   incident:5:
-    desc: Start a mystery - The echo
+    desc: Start a mystery - The busy switchboard
     silent: true
     cmds: [{ task: control, vars: { DO: incident 5 } }]
   incident:6:
-    desc: Start a mystery - The slow creep
+    desc: Start a mystery - The long wait
     silent: true
     cmds: [{ task: control, vars: { DO: incident 6 } }]
   incident:7:
-    desc: Start a mystery - The easy customs
+    desc: Start a mystery - The contraband
     silent: true
     cmds: [{ task: control, vars: { DO: incident 7 } }]
   incident:8:
@@ -188,7 +188,7 @@ tasks:
     silent: true
     cmds: [{ task: control, vars: { DO: incident 8 } }]
   incident:random:
-    desc: Start a mystery without saying which
+    desc: Start a mystery from its complaint alone, without its name
     silent: true
     cmds: [{ task: control, vars: { DO: incident random } }]
   incident:reveal:

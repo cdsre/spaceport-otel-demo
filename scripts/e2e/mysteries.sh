@@ -4,10 +4,10 @@ sleep 1
 started=$(date +%s)
 answers=$(control incident reveal)
 answer() { sed -n "s/^$1: $2.*/\1/p" <<<"$answers"; }
-officer=$(answer "The long inspection" '\([a-z0-9-]*\) takes')
-echoer=$(answer "The echo" '\([a-z-]*\) has')
-leaky=$(answer "The slow creep" 'The clearance registry at \([a-z]*\) ')
-favoured=$(answer "The easy customs" 'inspector-3 waves \([a-z]*\) ')
+officer=$(answer "The late departures" '\([a-z0-9-]*\) takes')
+echoer=$(answer "The busy switchboard" '\([a-z-]*\) has')
+leaky=$(answer "The long wait" 'The clearance registry at \([a-z]*\) ')
+favoured=$(answer "The contraband" 'inspector-3 waves \([a-z]*\) ')
 dry=$(answer "The empty tanks" 'The fuel pumps at \([a-z]*\) ')
 say "officer=$officer echoer=$echoer leaky=$leaky favoured=$favoured dry=$dry"
 
@@ -25,12 +25,12 @@ pumps="$fleet | [.[] | select(.name == \"POST /reservations/{id}/refuelling\" an
 wait_for "($inspections | any(.t > 3.9) and any(.t < 0.1) and any(.who == \"inspector-3\" and .alliance != \"$favoured\")) and ($granted | any(.again))
   and ($lookups | map(select(.st == \"$leaky\")) | length >= 4) and ($pumps | any(.status == 2) and any(.st == \"$dry\" and .hazard == 0))"
 
-check "the long inspection: one inspector is always slow, and no other is" \
+check "the late departures: one inspector is always slow, and no other is" \
   "$inspections | ([.[] | select(.who == \"$officer\")] | length >= 1 and all(.t > 3.9)) and all(.[] | select(.who != \"$officer\"); .t < 3.9)"
-check "the easy customs: one inspector waves through one alliance only" \
+check "the contraband: one inspector waves through one alliance only" \
   "$inspections | ([.[] | select(.t < 0.1)] | length >= 1 and all(.who == \"inspector-3\" and .alliance == \"$favoured\")) and ([.[] | select(.who == \"inspector-3\" and .alliance != \"$favoured\")] | length >= 1 and all(.t > 0.5))"
-check "the echo: only one ship repeats itself" "$granted | ([.[] | select(.again) | .ship] | unique) == [\"$echoer\"]"
-check "the slow creep: one station gets slower as its registry grows" \
+check "the busy switchboard: only one ship repeats itself" "$granted | ([.[] | select(.again) | .ship] | unique) == [\"$echoer\"]"
+check "the long wait: one station gets slower as its registry grows" \
   "$lookups | ([.[] | select(.st == \"$leaky\")] | length >= 4 and .[-1].t > .[0].t and .[-1].n > .[0].n and all(.t > 0.02)) and all(.[] | select(.st != \"$leaky\"); .t < 0.02)"
 check "the empty tanks: errors need both the station and hazardous cargo" \
   "$pumps | ([.[] | select(.status == 2)] | length >= 1 and all(.st == \"$dry\" and .hazard >= 1)) and ([.[] | select(.st == \"$dry\" and .hazard >= 1)] | all(.status == 2)) and ([.[] | select(.st == \"$dry\" and .hazard == 0)] | length >= 1)"

@@ -64,8 +64,8 @@ var incidents = map[string]incident{
 		},
 	},
 	"4": {
-		title:    "The long inspection",
-		briefing: "Ships complain that turnarounds sometimes drag on. It is not any one station.\nStation staff blame hazardous cargo.",
+		title:    "The late departures",
+		briefing: "Ships complain that turnarounds sometimes drag on.\nStation staff blame hazardous cargo.",
 		targets:  []string{"inspector-1", "inspector-2"},
 		apply: func(target, id string, d *Directives) {
 			if id == CustomsID {
@@ -77,8 +77,8 @@ var incidents = map[string]incident{
 		},
 	},
 	"5": {
-		title:    "The echo",
-		briefing: "The Port Authority is handling more requests than the traffic explains. There are no extra ships and nothing is failing.",
+		title:    "The busy switchboard",
+		briefing: "The Port Authority is struggling to keep up with requests. Traffic looks normal.",
 		targets:  []string{"morning-lark", "salt-comet", "quiet-meridian"},
 		apply:    func(target, id string, d *Directives) { d.Echo = d.Echo || id == target },
 		answer: func(target string) string {
@@ -86,8 +86,8 @@ var incidents = map[string]incident{
 		},
 	},
 	"6": {
-		title:    "The slow creep",
-		briefing: "Getting a clearance used to be instant. It has been getting slower ever since.",
+		title:    "The long wait",
+		briefing: "Ships are waiting too long for clearance. It was fine when the shift started.",
 		targets:  []string{"kestrel", "tollgate", "bastion", "anchorage"},
 		apply:    func(target, id string, d *Directives) { d.RegistryLeak = d.RegistryLeak || id == target },
 		answer: func(target string) string {
@@ -95,7 +95,7 @@ var incidents = map[string]incident{
 		},
 	},
 	"7": {
-		title:    "The easy customs",
+		title:    "The contraband",
 		briefing: "Contraband is turning up on the stations. Customs says every ship was inspected and cleared.",
 		targets:  []string{"meridian", "helion"},
 		apply: func(target, id string, d *Directives) {
@@ -137,7 +137,7 @@ func (s *Server) startIncident(name string) (string, error) {
 	}
 	s.active[name] = in.targets[rand.IntN(len(in.targets))]
 	if random {
-		return "Something is wrong out there. Find it in the telemetry.\nGive it a few minutes to show, and run `task incident:reveal` when you want the answer.", nil
+		return in.briefing + "\n\nGive it a few minutes to show, and run `task incident:reveal` when you want the answer.", nil
 	}
 	return in.title + "\n\n" + in.briefing, nil
 }

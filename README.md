@@ -79,12 +79,12 @@ Start from the complaint, not from a field you suspect:
 | `task incident:1` | **The audit.** More cargo is leaving than ever arrived |
 | `task incident:2` | **The slow dock.** Landing sometimes takes seconds longer, but the average looks fine |
 | `task incident:3` | **The queue.** Freeport Kestrel is turning ships away, though nothing has failed |
-| `task incident:4` | **The long inspection.** Turnarounds sometimes drag on, and staff blame hazardous cargo |
-| `task incident:5` | **The echo.** The Port Authority is handling more requests than the traffic explains |
-| `task incident:6` | **The slow creep.** Getting a clearance used to be instant, and keeps getting slower |
-| `task incident:7` | **The easy customs.** Contraband is turning up, but customs cleared every ship |
+| `task incident:4` | **The late departures.** Turnarounds sometimes drag on. Staff blame hazardous cargo |
+| `task incident:5` | **The busy switchboard.** The Port Authority is struggling to keep up, though traffic looks normal |
+| `task incident:6` | **The long wait.** Ships are waiting too long for clearance. It was fine when the shift started |
+| `task incident:7` | **The contraband.** Contraband is turning up, but customs cleared every ship |
 | `task incident:8` | **The empty tanks.** Some ships leave without a full load of fuel |
-| `task incident:random` | One of the above, without saying which |
+| `task incident:random` | One of these at random. You get the complaint but not the name |
 
 `task incident:reveal` gives the answer and `task incident:clear` ends it.
 

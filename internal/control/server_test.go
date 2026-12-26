@@ -60,17 +60,20 @@ func TestPublicSideRevealsNoIncidentsAndTakesNoCommands(t *testing.T) {
 	}
 }
 
-func TestRandomIncidentDoesNotSayWhich(t *testing.T) {
+func TestRandomIncidentGivesOnlyTheComplaint(t *testing.T) {
 	s := newServer(t)
 	for range 20 {
 		msg := command(t, s, "incident", "random")
-		for _, in := range incidents {
-			if strings.Contains(msg, in.title) || strings.Contains(msg, in.briefing) {
-				t.Fatalf("gives it away: %s", msg)
-			}
-		}
 		if len(s.active) != 1 {
 			t.Fatalf("%d incidents active", len(s.active))
+		}
+		for name, in := range incidents {
+			if strings.Contains(msg, in.title) {
+				t.Fatalf("names the incident: %s", msg)
+			}
+			if _, active := s.active[name]; strings.Contains(msg, in.briefing) != active {
+				t.Fatalf("incident %s: wrong complaint: %s", name, msg)
+			}
 		}
 	}
 	command(t, s, "incident", "clear")
