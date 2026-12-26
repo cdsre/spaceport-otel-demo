@@ -11,6 +11,7 @@ import (
 
 	"spaceport/internal/api"
 	"spaceport/internal/authority"
+	"spaceport/internal/control"
 	"spaceport/internal/customs"
 	"spaceport/internal/domain"
 	"spaceport/internal/station"
@@ -30,6 +31,8 @@ type world struct {
 	station *station.Server
 	stop    func()
 	customs *httptest.Server
+
+	conditions control.Directives // set between flights
 }
 
 func newWorld(t *testing.T, ttl time.Duration) *world {
@@ -43,7 +46,8 @@ func newWorld(t *testing.T, ttl time.Duration) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs := httptest.NewServer(customs.NewServer(1, domain.Range{Min: 30 * time.Millisecond}).Handler())
+	inspections := customs.NewServer(1, domain.Range{Min: 30 * time.Millisecond, Max: 31 * time.Millisecond})
+	cs := httptest.NewServer(inspections.Handler())
 	t.Cleanup(cs.Close)
 	ss.Customs, ss.CustomsURL = api.NewClient(time.Second, nil), cs.URL
 	sts := httptest.NewServer(ss.Handler())
@@ -56,9 +60,12 @@ func newWorld(t *testing.T, ttl time.Duration) *world {
 	}
 	ats := httptest.NewServer(as.Handler())
 	t.Cleanup(ats.Close)
-	return &world{spans: exp, station: ss, stop: sts.Close, customs: cs, pilot: &Pilot{
+	w := &world{spans: exp, station: ss, stop: sts.Close, customs: cs, pilot: &Pilot{
 		Ship:     domain.Ship{ID: "s", Name: "S", Class: "courier", Alliance: "helion", LengthM: 40, DryMassT: 90, Collar: "ring", NavFirmware: "4.1.3"},
 		Universe: u, AuthorityURL: ats.URL, Client: api.NewClient(time.Second, nil), Wired: api.NewClient(time.Second, nil), Sleep: Sleep}}
+	ss.Conditions = func() control.Directives { return w.conditions }
+	inspections.Conditions = ss.Conditions
+	return w
 }
 
 func plan() Plan {
@@ -522,4 +529,103 @@ func TestDenialStatusCodes(t *testing.T) {
 	check("too long", http.StatusConflict, "ship_too_long", false, "POST /clearances", "POST /reservations")
 	w.pilot.Ship.Alliance = "meridian"
 	check("alliance", http.StatusForbidden, "alliance_mismatch", false, "POST /clearances")
+}
+
+func TestEchoRepeatsWithoutBookingTwice(t *testing.T) {
+	w := newWorld(t, time.Minute)
+	p := plan()
+	p.Echo = true
+	if res := w.pilot.Dock(t.Context(), p); res.Outcome != OutcomeLanded {
+		t.Fatalf("got %+v", res)
+	}
+	if n := len(w.station.Ledger.Occupants()); n != 1 {
+		t.Errorf("%d bays held", n)
+	}
+	fresh, repeats := 0, 0
+	for range 200 { // server spans end just after the client sees the response
+		fresh, repeats = 0, 0
+		for _, s := range w.spans.GetSpans() {
+			if s.Name == "POST /clearances" && s.SpanKind == trace.SpanKindServer {
+				if attr(s, "spacedemo.request.replayed") == true {
+					repeats++
+				} else {
+					fresh++
+				}
+			}
+		}
+		if fresh+repeats == 5 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fresh != 1 || repeats != 4 {
+		t.Errorf("fresh=%d repeats=%d", fresh, repeats)
+	}
+}
+
+func TestLeakingRegistryGetsSlowerUntilFixed(t *testing.T) {
+	w := newWorld(t, time.Minute)
+	reserve := func() (lookup float64, entries int64) {
+		w.spans.Reset()
+		w.pilot.Dock(t.Context(), plan())
+		s := w.find(t, "POST /reservations", trace.SpanKindServer)
+		return attr(s, "spacedemo.station.registry.lookup.duration_s").(float64), attr(s, "spacedemo.station.registry.entries").(int64)
+	}
+	w.conditions.RegistryLeak = true
+	d1, n1 := reserve()
+	d2, n2 := reserve()
+	if d1 < 0.02 || d2 < 0.04 || n2 <= n1 {
+		t.Errorf("should climb: %v/%d then %v/%d", d1, n1, d2, n2)
+	}
+	w.conditions.RegistryLeak = false
+	if d, n := reserve(); d > 0.01 || n > 2 {
+		t.Errorf("still slow after the fix: %v/%d", d, n)
+	}
+}
+
+func TestInspectorIncidents(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		conditions control.Directives
+		min, max   float64
+	}{
+		{"normal", control.Directives{}, 0.030, 0.031},
+		{"slow", control.Directives{SlowInspector: "inspector-1"}, 0.092, 0.093},
+		{"another inspector is slow", control.Directives{SlowInspector: "inspector-2"}, 0.030, 0.031},
+		{"lax", control.Directives{LaxInspector: "inspector-1", LaxAlliance: "helion"}, 0, 0.001},
+		{"lax with another alliance", control.Directives{LaxInspector: "inspector-1", LaxAlliance: "meridian"}, 0.030, 0.031},
+	} {
+		w := newWorld(t, time.Minute)
+		w.conditions = tc.conditions
+		p := plan()
+		w.pilot.Turnaround(t.Context(), w.pilot.Dock(t.Context(), p), p.Manifest)
+		s := w.find(t, "turnaround", trace.SpanKindInternal)
+		want(t, s, map[string]any{"spacedemo.customs.inspector.id": "inspector-1", "spacedemo.customs.result": "cleared"})
+		if d, _ := attr(s, "spacedemo.customs.inspection.duration_s").(float64); d < tc.min || d > tc.max {
+			t.Errorf("%s: took %v", tc.name, d)
+		}
+	}
+}
+
+func TestPumpFaultNeedsHazardousCargo(t *testing.T) {
+	for hazard, fails := range map[int]bool{0: false, 1: true} {
+		w := newWorld(t, time.Minute)
+		w.conditions.PumpFault = true
+		p := plan()
+		p.Manifest.HazardClass = hazard
+		w.pilot.Turnaround(t.Context(), w.pilot.Dock(t.Context(), p), p.Manifest)
+		pump := w.find(t, "POST /reservations/{id}/refuelling", trace.SpanKindServer)
+		if (pump.Status.Code == codes.Error) != fails {
+			t.Errorf("hazard %d: %+v", hazard, pump.Status)
+		}
+		if !fails {
+			want(t, pump, map[string]any{"spacedemo.refuelling.result": "refuelled"})
+			continue
+		}
+		want(t, pump, map[string]any{"spacedemo.refuelling.result": "pump_stopped", "spacedemo.manifest.hazard_class": int64(1), "spacedemo.station.id": "pin"})
+		want(t, w.find(t, "turnaround", trace.SpanKindInternal), map[string]any{"error.type": "pump_stopped"})
+		if client := w.find(t, "POST /reservations/{id}/refuelling", trace.SpanKindClient); !strings.Contains(client.Status.Description, "pump stopped") {
+			t.Errorf("the failing call should say what happened: %+v", client.Status)
+		}
+	}
 }

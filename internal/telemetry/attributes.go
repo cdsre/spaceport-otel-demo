@@ -43,6 +43,8 @@ const (
 	Weather          = attribute.Key("spacedemo.weather")
 	Resends          = attribute.Key("spacedemo.comms.resends")
 
+	RegistryEntries = attribute.Key("spacedemo.station.registry.entries")
+	RegistryLookup  = attribute.Key("spacedemo.station.registry.lookup.duration_s")
 	Occupants       = attribute.Key("spacedemo.station.occupants")
 	LongestStayShip = attribute.Key("spacedemo.station.longest_stay.ship_id")
 	LongestStay     = attribute.Key("spacedemo.station.longest_stay.duration_s")
@@ -53,11 +55,13 @@ const (
 
 	HeldUpBy          = attribute.Key("spacedemo.turnaround.held_up_by")
 	TurnaroundTime    = attribute.Key("spacedemo.turnaround.duration_s")
+	RefuelResult      = attribute.Key("spacedemo.refuelling.result")
 	RefuelTime        = attribute.Key("spacedemo.turnaround.refuelling.duration_s")
 	CustomsTime       = attribute.Key("spacedemo.turnaround.customs.duration_s")
 	CustomsResult     = attribute.Key("spacedemo.customs.result")
 	CustomsQueueTime  = attribute.Key("spacedemo.customs.queue.duration_s")
 	CustomsQueueAhead = attribute.Key("spacedemo.customs.queue.ahead")
+	InspectorID       = attribute.Key("spacedemo.customs.inspector.id")
 	InspectionTime    = attribute.Key("spacedemo.customs.inspection.duration_s")
 )
 

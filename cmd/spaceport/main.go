@@ -82,7 +82,11 @@ func run(ctx context.Context, role string, args []string) error {
 		})
 	case "customs":
 		return withTelemetry(ctx, "customs", "customs", func() error {
-			return serve(ctx, publicAddr, customs.NewServer(u.Inspectors, u.Timings.Inspection).Handler())
+			s := customs.NewServer(u.Inspectors, u.Timings.Inspection)
+			link := control.NewLink(controlURL(), control.Status{ID: control.CustomsID, Role: "customs", Name: "Customs"}, nil)
+			s.Conditions = link.Directives
+			go link.Run(ctx)
+			return serve(ctx, publicAddr, s.Handler())
 		})
 	case "traffic-control":
 		s := control.NewServer(u, env("ASPIRE_PUBLIC_URL", "http://localhost:28888"))
@@ -108,7 +112,7 @@ func run(ctx context.Context, role string, args []string) error {
 				return err
 			}
 			go s.Ledger.Run(ctx, 200*time.Millisecond)
-			s.Customs, s.CustomsURL = api.NewClient(time.Minute, nil), env("SPACEPORT_CUSTOMS_URL", "http://customs:8080")
+			s.Customs, s.CustomsURL = api.NewClient(2*time.Minute, nil), env("SPACEPORT_CUSTOMS_URL", "http://customs:8080")
 			link := control.NewLink(controlURL(), s.Status(), s.Status)
 			s.Conditions = link.Directives
 			go link.Run(ctx)
@@ -154,7 +158,7 @@ func runShip(ctx context.Context, u *domain.Universe, fs *flag.FlagSet, id *stri
 		}
 		radio := &ship.Radio{Base: http.DefaultTransport, Storm: func() bool { return weather() == control.Storm }, Timings: u.Timings}
 		p := &ship.Pilot{Ship: s, Universe: u, AuthorityURL: env("SPACEPORT_AUTHORITY_URL", "http://port-authority:8080"),
-			Client: api.NewClient(5*time.Second, radio), Wired: api.NewClient(time.Minute, nil),
+			Client: api.NewClient(5*time.Second, radio), Wired: api.NewClient(2*time.Minute, nil),
 			Sleep: ship.Sleep, Link: link, Weather: weather}
 		if !oneShot {
 			go link.Run(ctx)

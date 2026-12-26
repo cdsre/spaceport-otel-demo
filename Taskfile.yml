@@ -47,6 +47,7 @@ tasks:
     deps:
       - { task: "e2e:suite", vars: { SUITE: baseline } }
       - { task: "e2e:suite", vars: { SUITE: incidents } }
+      - { task: "e2e:suite", vars: { SUITE: mysteries } }
       - { task: "e2e:suite", vars: { SUITE: conditions } }
 
   e2e:suite:
@@ -166,6 +167,26 @@ tasks:
     desc: Start a mystery - The queue
     silent: true
     cmds: [{ task: control, vars: { DO: incident 3 } }]
+  incident:4:
+    desc: Start a mystery - The long inspection
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident 4 } }]
+  incident:5:
+    desc: Start a mystery - The echo
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident 5 } }]
+  incident:6:
+    desc: Start a mystery - The slow creep
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident 6 } }]
+  incident:7:
+    desc: Start a mystery - The easy customs
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident 7 } }]
+  incident:8:
+    desc: Start a mystery - The empty tanks
+    silent: true
+    cmds: [{ task: control, vars: { DO: incident 8 } }]
   incident:random:
     desc: Start a mystery without saying which
     silent: true

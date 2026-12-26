@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"spaceport/internal/api"
@@ -25,6 +26,7 @@ type Server struct {
 	Conditions func() control.Directives
 	Customs    *http.Client
 	CustomsURL string
+	stale      atomic.Int64 // registry entries that should have been removed
 }
 
 func NewServer(st domain.Station, t domain.Timings) (*Server, error) {
@@ -86,8 +88,10 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	stale := s.lookUp(r.Context(), span)
 	d, err := s.Ledger.Reserve(r.Context(), Request{
 		ClearanceID: req.ClearanceID, Ship: req.Ship, Manifest: req.Manifest, Attempt: req.Attempt, Mayday: req.Mayday})
+	span.SetAttributes(telemetry.RegistryEntries.Int64(int64(d.Entries) + stale))
 	if err != nil {
 		span.SetAttributes(attribute.String("error.type", err.Error()))
 		api.WriteError(w, http.StatusConflict, err.Error(), "")
@@ -136,6 +140,22 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.Write(w, http.StatusOK, resp)
+}
+
+// lookUp searches the clearance registry and returns how many stale entries it passed.
+func (s *Server) lookUp(ctx context.Context, span trace.Span) int64 {
+	// The limit stays within the authority's timeout.
+	const perRequest, perEntry, limit = 40, 500 * time.Microsecond, 1500 * time.Millisecond
+	started := time.Now()
+	var stale int64
+	if s.Conditions().RegistryLeak {
+		stale = s.stale.Add(perRequest)
+		wait(ctx, min(time.Duration(stale)*perEntry, limit))
+	} else {
+		s.stale.Store(0)
+	}
+	span.SetAttributes(telemetry.RegistryLookup.Float64(time.Since(started).Seconds()))
+	return stale
 }
 
 func (s *Server) land(w http.ResponseWriter, r *http.Request) {
@@ -261,10 +281,22 @@ func (s *Server) refuel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	span := trace.SpanFromContext(r.Context())
 	d := s.Timings.Refuelling.Pick()
-	trace.SpanFromContext(r.Context()).SetAttributes(telemetry.RefuelTime.Float64(d.Seconds()))
+	fault := s.Conditions().PumpFault && res.Manifest.HazardClass >= 1
+	if fault {
+		d /= 10
+	}
+	span.SetAttributes(telemetry.RefuelTime.Float64(d.Seconds()))
 	logbook.Info("fuel", "pumping at bay %s", res.Bay.ID)
 	wait(r.Context(), d)
+	if fault {
+		logbook.Warn("fuel", "pump stopped at bay %s", res.Bay.ID)
+		span.SetAttributes(telemetry.RefuelResult.String("pump_stopped"), attribute.String("error.type", "pump_stopped"))
+		api.WriteError(w, http.StatusInternalServerError, "pump_stopped", "The fuel pump stopped before the tanks were full")
+		return
+	}
+	span.SetAttributes(telemetry.RefuelResult.String("refuelled"))
 	logbook.Info("fuel", "tanks full at bay %s", res.Bay.ID)
 	api.Write(w, http.StatusOK, api.ServiceResponse{Result: "refuelled"})
 }
@@ -284,7 +316,8 @@ func (s *Server) customs(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, http.StatusBadGateway, "customs_unreachable", "Customs did not answer")
 		return
 	}
-	span.SetAttributes(telemetry.CustomsResult.String(out.Result), telemetry.CustomsQueueTime.Float64(out.QueuedSeconds))
+	span.SetAttributes(telemetry.CustomsResult.String(out.Result), telemetry.CustomsQueueTime.Float64(out.QueuedSeconds),
+		telemetry.InspectionTime.Float64(out.InspectionSeconds), telemetry.InspectorID.String(out.Inspector))
 	api.Write(w, http.StatusOK, out)
 }
 

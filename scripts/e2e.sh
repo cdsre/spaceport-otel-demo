@@ -7,7 +7,8 @@ case "$suite" in
   baseline) base=38100 ;;
   incidents) base=38200 ;;
   conditions) base=38300 ;;
-  *) echo "usage: $0 baseline|incidents|conditions" >&2; exit 2 ;;
+  mysteries) base=38400 ;;
+  *) echo "usage: $0 baseline|incidents|mysteries|conditions" >&2; exit 2 ;;
 esac
 export E2E_SUITE=$suite SPACEPORT_ENVIRONMENT=e2e MAP_BIND=127.0.0.1
 export ASPIRE_UI_PORT=$((base + 1)) AUTHORITY_PORT=$((base + 2)) PINHOLE_PORT=$((base + 3)) MAP_PORT=$((base + 4))

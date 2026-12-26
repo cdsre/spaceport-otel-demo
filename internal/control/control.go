@@ -13,10 +13,10 @@ const (
 	Clear = "clear"
 )
 
-// Status is what a ship or station reports about itself.
+// Status is what a ship, station or customs reports about itself.
 type Status struct {
 	ID   string `json:"id"`
-	Role string `json:"role"` // ship or station
+	Role string `json:"role"` // ship, station or customs
 
 	Name         string     `json:"name"`
 	Class        string     `json:"class,omitempty"`
@@ -55,7 +55,7 @@ type CheckIn struct {
 	Flight *Flight `json:"flight,omitempty"`
 }
 
-// Directives are the conditions one ship or station should simulate.
+// Directives are the conditions one ship, station or customs should simulate.
 type Directives struct {
 	Weather     string        `json:"weather,omitempty"`
 	Firmware    string        `json:"firmware,omitempty"`
@@ -64,4 +64,11 @@ type Directives struct {
 	SlowBay     string        `json:"slow_bay,omitempty"`
 	SlowAboveT  float64       `json:"slow_above_t,omitempty"`
 	Order       *domain.Order `json:"order,omitempty"`
+
+	SlowInspector string `json:"slow_inspector,omitempty"`
+	LaxInspector  string `json:"lax_inspector,omitempty"`
+	LaxAlliance   string `json:"lax_alliance,omitempty"`
+	Echo          bool   `json:"echo,omitempty"`
+	RegistryLeak  bool   `json:"registry_leak,omitempty"`
+	PumpFault     bool   `json:"pump_fault,omitempty"`
 }

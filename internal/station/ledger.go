@@ -163,6 +163,7 @@ type Decision struct {
 	domain.Assessment
 	Before      domain.Availability // what was left when the request arrived
 	Occupants   []Reservation       // who held bays when the request arrived
+	Entries     int                 // clearances on record, including finished ones
 	At          time.Time
 	Reservation *Reservation // nil when denied
 	Bumped      *Reservation // the reservation a mayday displaced
@@ -171,7 +172,7 @@ type Decision struct {
 
 func (l *Ledger) Reserve(ctx context.Context, q Request) (d Decision, err error) {
 	l.locked(func(now time.Time) {
-		d.At, d.Before, d.Occupants = now, l.availability(), l.occupants()
+		d.At, d.Before, d.Occupants, d.Entries = now, l.availability(), l.occupants(), len(l.reservations)
 		if r, ok := l.reservations[q.ClearanceID]; ok {
 			if r.State != StateReserved || r.Ship.ID != q.Ship.ID {
 				err = ErrDuplicate

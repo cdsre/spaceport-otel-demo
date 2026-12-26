@@ -83,8 +83,10 @@ type InspectionRequest struct {
 }
 
 type ServiceResponse struct {
-	Result        string  `json:"result"`
-	QueuedSeconds float64 `json:"queued_s,omitempty"`
+	Result            string  `json:"result"`
+	QueuedSeconds     float64 `json:"queued_s,omitempty"`
+	InspectionSeconds float64 `json:"inspection_s,omitempty"`
+	Inspector         string  `json:"inspector,omitempty"`
 }
 
 type BaysResponse struct {

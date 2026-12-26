@@ -67,11 +67,23 @@ Give it another ten minutes, then compare outcomes for the old and new firmware,
 
 Start one, give it a few minutes, and find the cause in the telemetry. No span or log names the fault.
 
+Start from the complaint, not from a field you suspect:
+
+1. **Look at everything.** Graph the count, duration and errors of the operation people complain about.
+2. **Find what is odd.** It might be a second band, a steady climb, a jump in volume, or errors.
+3. **Ask what is different about it.** Compare the odd spans with the rest (BubbleUp does this in Honeycomb).
+4. **Test the idea.** Filter to it. If some of what is left is still normal, there is more to find, so go round again.
+
 | Command | The complaint |
 |---|---|
 | `task incident:1` | **The audit.** More cargo is leaving than ever arrived |
 | `task incident:2` | **The slow dock.** Landing sometimes takes seconds longer, but the average looks fine |
 | `task incident:3` | **The queue.** Freeport Kestrel is turning ships away, though nothing has failed |
+| `task incident:4` | **The long inspection.** Turnarounds sometimes drag on, and staff blame hazardous cargo |
+| `task incident:5` | **The echo.** The Port Authority is handling more requests than the traffic explains |
+| `task incident:6` | **The slow creep.** Getting a clearance used to be instant, and keeps getting slower |
+| `task incident:7` | **The easy customs.** Contraband is turning up, but customs cleared every ship |
+| `task incident:8` | **The empty tanks.** Some ships leave without a full load of fuel |
 | `task incident:random` | One of the above, without saying which |
 
 `task incident:reveal` gives the answer and `task incident:clear` ends it.
@@ -151,4 +163,4 @@ Set `SPACEPORT_TIME_SCALE=0.5` to run everything twice as fast.
 ## Checks
 
 - `task check` builds, lints and runs the Go tests.
-- `task e2e` runs three suites side by side in separate Compose projects, then checks the telemetry that left the collector.
+- `task e2e` runs four suites side by side in separate Compose projects, then checks the telemetry that left the collector.

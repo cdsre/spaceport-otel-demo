@@ -236,7 +236,7 @@ func (s *Server) state(w http.ResponseWriter, _ *http.Request) {
 			}
 		case st.Role == "ship":
 			ships = append(ships, st.Status)
-		default:
+		case st.Role == "station":
 			stations = append(stations, st.Status)
 		}
 	}

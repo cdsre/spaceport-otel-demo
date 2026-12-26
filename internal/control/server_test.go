@@ -39,13 +39,16 @@ func ship(id string) CheckIn { return CheckIn{Status: Status{ID: id, Role: "ship
 
 func TestPublicSideRevealsNoIncidentsAndTakesNoCommands(t *testing.T) {
 	s := newServer(t)
-	for _, n := range []string{"1", "2", "3"} {
+	for _, n := range incidentNames() {
 		command(t, s, "incident", n)
 	}
 	command(t, s, "rollout", "canary")
 	s.accept(ship("tidewalker"))
+	if d := s.accept(CheckIn{Status: Status{ID: CustomsID, Role: "customs"}}); d.SlowInspector == "" || d.LaxInspector == "" {
+		t.Errorf("customs was not told: %+v", d)
+	}
 	body := call(s.Public(), "GET", "/api/state", "").Body.String() + call(s.Public(), "GET", "/api/options", "").Body.String()
-	for _, secret := range []string{"hidden_cargo", "loiter", "slow_", "incident", "target"} {
+	for _, secret := range []string{"hidden_cargo", "loiter", "slow_", "incident", "target", "lax_", "echo", "registry", "pump", "customs"} {
 		if strings.Contains(body, secret) {
 			t.Errorf("public API mentions %q", secret)
 		}
@@ -109,19 +112,39 @@ func TestIncidentsAreNotConfounded(t *testing.T) {
 			fleet[sh.ID] = sh
 		}
 	}
-	for name, in := range incidents {
-		for _, target := range in.targets {
-			if _, ok := fleet[target]; !ok && name != "2" {
+	for _, name := range []string{"1", "3", "5"} {
+		for _, target := range incidents[name].targets {
+			if _, ok := fleet[target]; !ok {
 				t.Errorf("incident %s targets %q, which does not fly", name, target)
 			}
 		}
 	}
-	for _, target := range incidents["1"].targets {
+	for _, target := range append(slices.Clone(incidents["1"].targets), incidents["5"].targets...) {
 		if !slices.ContainsFunc(s.universe.Ships, func(o domain.Ship) bool {
 			return o.Autonomous() && o.ID != target && o.Class == fleet[target].Class && o.NavFirmware != fleet[target].NavFirmware
 		}) {
-			t.Errorf("%s: class or firmware would explain the smuggling", target)
+			t.Errorf("%s: class or firmware would explain it", target)
 		}
+	}
+
+	for _, target := range append(slices.Clone(incidents["6"].targets), incidents["8"].targets...) {
+		if st, ok := s.universe.Station(target); !ok || st.ScenarioOnly {
+			t.Errorf("%q is not a station the fleet visits", target)
+		}
+	}
+	for _, target := range incidents["7"].targets {
+		if n := len(slices.DeleteFunc(slices.Clone(s.universe.Ships), func(o domain.Ship) bool { return !o.Autonomous() || o.Alliance != target })); n < 2 {
+			t.Errorf("only %d ships fly for %q, so ship and alliance cannot be told apart", n, target)
+		}
+	}
+	hazardous := 0
+	for _, c := range domain.Cargoes {
+		if c.Hazard >= 1 {
+			hazardous++
+		}
+	}
+	if hazardous < 2 || hazardous == len(domain.Cargoes) {
+		t.Error("hazard class must explain the empty tanks better than cargo type")
 	}
 
 	st, _ := s.universe.Station(SlowBayStation)

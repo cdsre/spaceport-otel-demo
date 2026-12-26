@@ -68,6 +68,7 @@ type Plan struct {
 	Previous    trace.SpanContext
 	Mayday      bool
 	HiddenCargo bool // the ship weighs more than its manifest says
+	Echo        bool // a faulty radio repeats granted requests
 }
 
 type Result struct {
@@ -144,8 +145,18 @@ func (p *Pilot) Dock(ctx context.Context, plan Plan) Result {
 
 	clr := &res.Clearance
 	logbook.Info("comms", "requesting clearance at %s", plan.StationID)
-	n, err := api.PostRetry(ctx, p.Client, p.AuthorityURL, "/clearances", "/clearances", api.ClearanceRequest{
-		RequestID: crand.Text(), StationID: plan.StationID, Attempt: plan.Attempt, Ship: p.Ship, Manifest: plan.Manifest, Mayday: plan.Mayday}, clr)
+	req := api.ClearanceRequest{RequestID: crand.Text(), StationID: plan.StationID, Attempt: plan.Attempt,
+		Ship: p.Ship, Manifest: plan.Manifest, Mayday: plan.Mayday}
+	n, err := api.PostRetry(ctx, p.Client, p.AuthorityURL, "/clearances", "/clearances", req, clr)
+	if plan.Echo && err == nil {
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				_ = api.Post(ctx, p.Client, p.AuthorityURL, "/clearances", "/clearances", req, &api.ClearanceResponse{})
+			})
+		}
+		wg.Wait()
+	}
 	resends += n
 	if err != nil && !api.WasDenied(err, *clr) {
 		return fail(errorType(err), err)
@@ -271,7 +282,8 @@ func (p *Pilot) Turnaround(ctx context.Context, docked Result, m domain.Manifest
 	span.SetAttributes(telemetry.HeldUpBy.String(heldUpBy), telemetry.TurnaroundTime.Float64(time.Since(start).Seconds()),
 		telemetry.RefuelTime.Float64(fuelTime.Seconds()), telemetry.CustomsTime.Float64(customsTime.Seconds()))
 	if customsErr == nil {
-		span.SetAttributes(telemetry.CustomsResult.String(customs.Result), telemetry.CustomsQueueTime.Float64(customs.QueuedSeconds))
+		span.SetAttributes(telemetry.CustomsResult.String(customs.Result), telemetry.CustomsQueueTime.Float64(customs.QueuedSeconds),
+			telemetry.InspectionTime.Float64(customs.InspectionSeconds), telemetry.InspectorID.String(customs.Inspector))
 	}
 	if err := errors.Join(fuelErr, customsErr); err != nil {
 		span.SetAttributes(attribute.String("error.type", errorType(err)))
@@ -353,7 +365,7 @@ func (p *Pilot) voyage(ctx context.Context, d control.Directives) {
 	logbook.Info("cargo", "%s aboard, %.0f t, %d passengers", m.CargoType, m.CargoMassT, m.Passengers)
 	var previous trace.SpanContext
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		res := p.Dock(ctx, Plan{StationID: stationID, Manifest: m, Attempt: attempt, Previous: previous, HiddenCargo: d.HiddenCargo})
+		res := p.Dock(ctx, Plan{StationID: stationID, Manifest: m, Attempt: attempt, Previous: previous, HiddenCargo: d.HiddenCargo, Echo: d.Echo})
 		if res.Outcome == OutcomeLanded {
 			err := p.Stay(ctx, res, m, func(ctx context.Context) {
 				p.Turnaround(ctx, res, m)
