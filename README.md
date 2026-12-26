@@ -180,3 +180,7 @@ Set `SPACEPORT_TIME_SCALE=0.5` in `.env.local` to run everything twice as fast.
 - `task check` builds, lints and runs the Go tests.
 - `task vuln` looks for known vulnerabilities.
 - `task e2e` runs four suites side by side in separate Compose projects, then checks the telemetry that left the collector.
+
+## Licence
+
+[Apache 2.0](LICENSE)
